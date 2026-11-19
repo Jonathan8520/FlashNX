@@ -2,6 +2,12 @@
 
 Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://github.com/ruffle-rs/ruffle).
 
+## Unreleased
+
+### Added
+
+- **Crazy Penguin Catapult keeps its progress.** Flashpoint's copy of the game never saved, so every launch started again at level 1. It now saves after each level won, Play picks up where you left off, and the map's reset button starts a new game. It also starts about 10 seconds sooner, since it no longer waits for its ad server, which is gone.
+
 ## v2.1.1 (2026-11-19)
 
 FlashNX now smooths the edges of what games draw, brings back the pictures of the Import shelves, and starts games that only play on their own website.

@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod clubpenguin;
 pub mod context3d;
+pub mod crazypenguin;
 pub mod glyphs;
 pub mod hwserver;
 pub mod log;

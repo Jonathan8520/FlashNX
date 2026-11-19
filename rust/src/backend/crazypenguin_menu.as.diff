@@ -1,0 +1,219 @@
+--- a/screens/MainMenu.as
++++ b/screens/MainMenu.as
+@@ -1,9 +1,17 @@
+ package screens
+ {
++   import flash.display.Bitmap;
++   import flash.display.BitmapData;
++   import flash.display.DisplayObject;
+    import flash.display.MovieClip;
+    import flash.display.SimpleButton;
++   import flash.display.Sprite;
++   import flash.display.Stage;
+    import flash.events.Event;
++   import flash.events.KeyboardEvent;
+    import flash.events.MouseEvent;
++   import flash.geom.Matrix;
++   import flash.geom.Rectangle;
+    import flash.media.SoundChannel;
+    import flash.media.SoundMixer;
+    import flash.media.SoundTransform;
+@@ -154,11 +162,185 @@
+          PenguinProperties.getInstance().reset();
+          _loc2_ = new CPC_Merged();
+          _loc2_.menu = this;
++         if(fnxWeb())
++         {
++            fnxResume(_loc2_);
++         }
+          this.parent.addChild(_loc2_);
+          SoundMixer.stopAll();
+          _loc2_.showMap();
++         if(fnxWeb())
++         {
++            fnxWatch(_loc2_);
++         }
+          this.removeEventListener(Event.DEACTIVATE,deactivate);
+       }
++
++      // FlashNX: this copy of the game (AddictingGames') never saved. All of
++      // its saving goes through LinkController behind the "ldl" switch, which
++      // only the paid download turned on. Here the progress is kept in the
++      // game's own SharedObject, under the download's names (levelsPassed =
++      // the next level, totalBears), after each level won; Play picks it up
++      // again like the download did, and the map's "reset" button (the
++      // download's, hidden here) clears it after a Yes/No, the dialog of
++      // "Enable Sounds?" with the reset label as its title.
++      private function fnxWeb() : Boolean
++      {
++         return !LinkController.getInstance().ldl && Boolean(LinkController.getInstance().addicting_games);
++      }
++
++      private function fnxSavedLevel() : int
++      {
++         var _loc1_:int = 0;
++         try
++         {
++            _loc1_ = int(SharedObject.getLocal("Penguindata").data.levelsPassed);
++         }
++         catch(e:Error)
++         {
++            _loc1_ = 0;
++         }
++         if(_loc1_ > 1 && _loc1_ <= 20)
++         {
++            return _loc1_;
++         }
++         return 0;
++      }
++
++      private function fnxStore(param1:int, param2:Number) : void
++      {
++         var _loc3_:SharedObject = null;
++         try
++         {
++            _loc3_ = SharedObject.getLocal("Penguindata");
++            _loc3_.data.totalBears = param2;
++            _loc3_.data.levelsPassed = param1;
++            _loc3_.flush();
++         }
++         catch(e:Error)
++         {
++         }
++      }
++
++      private function fnxResume(param1:CPC) : void
++      {
++         var _loc2_:int = fnxSavedLevel();
++         if(_loc2_ > 0)
++         {
++            while(param1.vtLevels.length > 0 && param1.level < _loc2_)
++            {
++               param1.level = param1.vtLevels.pop();
++            }
++            param1.initLevel = param1.level;
++            HighScore.getInstance().bears = Number(SharedObject.getLocal("Penguindata").data.totalBears);
++            if(param1.level % 10 == 0)
++            {
++               PenguinProperties.divingMessage = 8;
++            }
++         }
++         LinkController.getInstance().addicting_boss_count = param1.level > 10 ? 1 : 0;
++      }
++
++      private function fnxWatch(param1:CPC) : void
++      {
++         var game:CPC = param1;
++         game.addEventListener(Event.ADDED,function(param1:Event):void
++         {
++            if(param1.target is SuccessScreen)
++            {
++               fnxStore(game.level + 1,HighScore.getInstance().bears);
++            }
++            else if(param1.target is EndVTScreen)
++            {
++               fnxStore(0,0);
++            }
++         });
++         if(game.map != null && game.map.resetmapbtn != null)
++         {
++            game.map.resetmapbtn.visible = true;
++            game.map.resetmapbtn.tabEnabled = false;
++            game.map.resetmapbtn.addEventListener(MouseEvent.CLICK,function(param1:Event):void
++            {
++               mousePressEvent(null);
++               fnxConfirmReset(game);
++            });
++         }
++      }
++
++      private function fnxConfirmReset(param1:CPC) : void
++      {
++         var game:CPC = param1;
++         var st:Stage = game.stage;
++         var layer:Sprite = new Sprite();
++         var shade:Sprite = new Sprite();
++         var dialog:EnableSoundScreen = new EnableSoundScreen();
++         var title:DisplayObject = dialog.getChildAt(dialog.numChildren - 1);
++         var area:Rectangle = title.getBounds(dialog);
++         var label:DisplayObject = game.map.resetmapbtn.upState != null ? game.map.resetmapbtn.upState : game.map.resetmapbtn;
++         var size:Rectangle = label.getBounds(label);
++         var scale:Number = Math.min(area.width / size.width,area.height / size.height);
++         var pixels:BitmapData = new BitmapData(Math.max(1,Math.ceil(size.width * scale)),Math.max(1,Math.ceil(size.height * scale)),true,0);
++         var m:Matrix = new Matrix();
++         var pic:Bitmap = null;
++         var box:Rectangle = null;
++         var keys:Function = function(param1:KeyboardEvent):void
++         {
++            param1.stopImmediatePropagation();
++         };
++         var close:Function = function():void
++         {
++            if(st != null)
++            {
++               st.removeEventListener(KeyboardEvent.KEY_DOWN,keys);
++            }
++            if(layer.parent != null)
++            {
++               layer.parent.removeChild(layer);
++            }
++         };
++         m.translate(-size.x,-size.y);
++         m.scale(scale,scale);
++         pixels.draw(label,m,null,null,null,true);
++         pic = new Bitmap(pixels,"auto",true);
++         pic.x = area.x + (area.width - pic.width) / 2;
++         pic.y = area.y + (area.height - pic.height) / 2;
++         title.visible = false;
++         dialog.addChild(pic);
++         dialog.yes.removeEventListener(MouseEvent.CLICK,dialog.onClickYes);
++         dialog.no.removeEventListener(MouseEvent.CLICK,dialog.onClickNo);
++         dialog.yes.addEventListener(MouseEvent.CLICK,function(param1:MouseEvent):void
++         {
++            param1.stopImmediatePropagation();
++            mousePressEvent(null);
++            close();
++            fnxStore(0,0);
++            game.map.stopMusic();
++            if(game.menu != null && game.menu.parent != null)
++            {
++               game.menu.parent.removeChild(game.menu);
++            }
++            game.backToMainMenu();
++         },false,int.MAX_VALUE);
++         dialog.no.addEventListener(MouseEvent.CLICK,function(param1:MouseEvent):void
++         {
++            param1.stopImmediatePropagation();
++            mousePressEvent(null);
++            close();
++         },false,int.MAX_VALUE);
++         shade.graphics.beginFill(0,0.35);
++         shade.graphics.drawRect(0,0,550,500);
++         shade.graphics.endFill();
++         layer.addChild(shade);
++         layer.addChild(dialog);
++         box = dialog.getBounds(dialog);
++         dialog.x = (550 - box.width) / 2 - box.x;
++         dialog.y = (500 - box.height) / 2 - box.y;
++         game.addChild(layer);
++         if(st != null)
++         {
++            st.addEventListener(KeyboardEvent.KEY_DOWN,keys,false,int.MAX_VALUE);
++         }
++      }
+       
+       public function addedToStage(param1:Event) : *
+       {
+@@ -289,7 +471,11 @@
+       {
+          var _loc2_:TutorialScreen = null;
+          stage.frameRate = 24;
+-         if(Boolean(LinkController.getInstance().ldl) && LinkController.getInstance().getSo().data.totalBears > 0)
++         if(fnxWeb() && fnxSavedLevel() > 0)
++         {
++            initGame(null);
++         }
++         else if(Boolean(LinkController.getInstance().ldl) && LinkController.getInstance().getSo().data.totalBears > 0)
+          {
+             initGame(null);
+          }

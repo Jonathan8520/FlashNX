@@ -1937,6 +1937,9 @@ pub extern "C" fn ruffle_init() -> c_int {
     // given one, and its save switched back on (#134, Puffle Launch). Any
     // other movie is played as it is.
     let movie_bytes = crate::backend::clubpenguin::prepare(&source_label, &movie_bytes).unwrap_or(movie_bytes);
+    // Crazy Penguin Catapult: its copy never saved; decrypted from its
+    // MochiCrypt wrapper and given a save (crazypenguin.rs).
+    let movie_bytes = crate::backend::crazypenguin::prepare(&source_label, &movie_bytes).unwrap_or(movie_bytes);
     match SwfMovie::from_data(&movie_bytes, source_label.clone(), None) {
         Ok(mut movie) => {
             log_str(&std::format!(
