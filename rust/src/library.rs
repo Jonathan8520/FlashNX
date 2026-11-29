@@ -1843,6 +1843,12 @@ pub(crate) struct State {
     /// The search on the results page already dropped the typed numbers once,
     /// having found nothing with them (`words_without_numbers`, #131).
     fp_relaxed: bool,
+    /// The one word typed found few games, and the search asks again by the
+    /// site the games came from (`site_word`, #155): what the words found,
+    /// added to that answer when it lands. `Some` once per search.
+    fp_site_first: Option<std::vec::Vec<crate::sources::flashpoint::CatalogEntry>>,
+    /// That second try already ran for this search.
+    fp_site_asked: bool,
     /// The Flashpoint results page shows a search that failed (`cover_msg` says
     /// why) rather than one that found nothing.
     fp_error: bool,
@@ -2084,6 +2090,8 @@ static LIBRARY: Mutex<State> = Mutex::new(State {
     fp_query: std::string::String::new(),
     fp_typed: std::string::String::new(),
     fp_relaxed: false,
+    fp_site_first: None,
+    fp_site_asked: false,
     fp_error: false,
     fp_size_pending: false,
     fp_size_slot: -1,
@@ -8850,6 +8858,8 @@ fn start_fp_search(query: &str, origin: Option<usize>) {
     if let Ok(mut s) = LIBRARY.lock() {
         s.fp_typed = query.to_string();
         s.fp_relaxed = false;
+        s.fp_site_first = None;
+        s.fp_site_asked = false;
         s.fp_studio_shelf = false;
         s.fp_studio_pub = false;
         s.fp_hunt = 0;
@@ -12827,6 +12837,47 @@ fn poll_fp_search() {
                     }
                 }
             }
+            // One word that found few games: perhaps the site they were played
+            // on ("coolmath", #155), which the search for words does not read.
+            // Once more by where the archive took each game from; what the
+            // words found comes first, the site's games after it.
+            if !failed && studio.is_none() && seed.is_none() && !hunting {
+                let first = LIBRARY.lock().ok().and_then(|mut s| s.fp_site_first.take());
+                if let Some(first) = first {
+                    let by_site = cands.len();
+                    let mut all = first;
+                    for c in std::mem::take(&mut cands) {
+                        if !all.iter().any(|x| x.id == c.id || x.title.eq_ignore_ascii_case(&c.title)) {
+                            all.push(c);
+                        }
+                    }
+                    all.truncate(crate::sources::gamezip::SEARCH_MAX);
+                    log(&std::format!("library: flashpoint search by site found {} games, {} shown\n", by_site, all.len()));
+                    cands = all;
+                } else if cands.len() < crate::sources::flashpoint::SITE_RETRY_BELOW {
+                    let retry = LIBRARY.lock().ok().and_then(|s| {
+                        if s.fp_site_asked {
+                            return None;
+                        }
+                        crate::sources::flashpoint::site_word(&s.fp_typed).map(|w| (w, s.fp_content_filter))
+                    });
+                    if let Some((word, filter)) = retry {
+                        log(&std::format!(
+                            "library: flashpoint search found {} games, again by the site \"{}\"\n",
+                            cands.len(),
+                            word
+                        ));
+                        let url = crate::sources::gamezip::source_search_url(&word, filter);
+                        if net::start_get_async(&url).is_ok() {
+                            if let Ok(mut s) = LIBRARY.lock() {
+                                s.fp_site_asked = true;
+                                s.fp_site_first = Some(cands);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
             let mut lot = None;
             if let (Some(seed), false) = (seed, failed) {
                 lot = Some(seed.iter().map(|c| c.id.clone()).collect::<std::vec::Vec<_>>());
@@ -12851,6 +12902,17 @@ fn poll_fp_search() {
         }
         net::GetPoll::Error(e) => {
             if let Ok(mut s) = LIBRARY.lock() {
+                // The second try by site failed (#155): what the words found.
+                if let Some(mut first) = s.fp_site_first.take() {
+                    log(&std::format!("library: flashpoint search by site failed ({}), the words' games shown\n", e));
+                    sort_fp_candidates(&mut first, (0, false));
+                    s.cover_candidates = first;
+                    s.cover_msg = std::string::String::new();
+                    s.fp_loading = false;
+                    s.fp_error = false;
+                    s.fp_sort = (0, false);
+                    return;
+                }
                 s.cover_candidates = std::vec::Vec::new();
                 s.cover_msg = e;
                 s.fp_loading = false;

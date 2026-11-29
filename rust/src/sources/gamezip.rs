@@ -142,6 +142,14 @@ pub fn search_url(name: &str, filter: bool) -> std::string::String {
     flashpoint::api_url(&query, SEARCH_ASK, !filter, false)
 }
 
+/// The Flash games the archive took from a site whose address holds `word`
+/// (the entry's `source`, "https://www.coolmathgames.com/0-fractone"), which
+/// the search for words does not read. A substring match, like `dev:`.
+pub fn source_search_url(word: &str, filter: bool) -> std::string::String {
+    let query = std::format!("source:\"{}\" platform:Flash", word.replace('"', ""));
+    flashpoint::api_url(&query, SEARCH_ASK, !filter, false)
+}
+
 /// Parse the route's answer (`flashpoint::api_games`) into up to 60 fetchable
 /// `CatalogEntry` hits. A game with game data downloads its GameZIP
 /// (`zip_url`, from the newest of them); a legacy "loose" game has none, but

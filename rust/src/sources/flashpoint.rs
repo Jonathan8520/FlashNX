@@ -109,6 +109,25 @@ pub fn words_without_numbers(text: &str) -> Option<std::string::String> {
     (!kept.is_empty() && kept.len() < words.len()).then(|| kept.join(" "))
 }
 
+/// A search of one word may be the name of the site the games were played on,
+/// written as its address writes it: "coolmath" (#155), "armorgames",
+/// "notdoppler", "addictinggames". The search for words reads the title, the
+/// developer and the publisher, where the site is "Cool Math Games" or "Armor
+/// Games", so these found 6, 1, 0 and 2 games; where the archive took each
+/// game from (`source`) found 333, 1 993, 389 and 1 045 (2026-11-29). The word
+/// to look for there, when the text is one word of three letters or more.
+pub fn site_word(text: &str) -> Option<std::string::String> {
+    let mut words = text.split_whitespace();
+    let w = words.next()?.replace('"', "");
+    (words.next().is_none() && w.chars().count() >= 3).then_some(w)
+}
+
+/// A search found fewer games than this: `site_word` is worth a second try.
+/// The names of sites that the search for words already finds through their
+/// publisher ("kongregate", 4 292; "miniclip", 501) stay a search for words,
+/// and so does a game's name that a few games share.
+pub const SITE_RETRY_BELOW: usize = 20;
+
 /// The games of the route's answer: `{"total", "pages", "page", "games"}`, or
 /// `{"games"}` for a random pick. `None` when it is not that.
 pub fn api_games(json: &serde_json::Value) -> Option<&std::vec::Vec<serde_json::Value>> {
