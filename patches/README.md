@@ -1240,6 +1240,37 @@ document.URL))` and, with no answer within three seconds, reads the page as
 "unknown" and stops on its "this file cannot be played" message. Validated
 on the console: the lock says "allowable address" and the game plays.
 
+**`core/src/drawing.rs`, `avm2/globals/flash/display/graphics.rs`,
+`render/src/shape_utils.rs`, `render/src/tessellator.rs`: the triangles of
+`drawTriangles` go to the GPU as they are (FlashNX #158), `tridirect.off`
+to compare.**
+
+`drawTriangles` writes each triangle into the current fill as a closed path
+(a move and three lines), and Lyon then cut the whole fill, hundreds of
+triangles a frame for a 3D engine, back into triangles. Police Car Drift
+(Alternativa3D 7.8) spent 10 to 13 ms of a race frame there.
+
+- `Drawing::draw_triangle` writes the same four commands and notes them on
+  the fill; a fill made of nothing else is registered with the new
+  `FillRule::Triangles`, any other command (or a path closed by
+  `close_path`) makes it an ordinary fill again.
+- The tessellator reads such a fill back as triangles (`triangles_of`) and
+  pushes them into the mesh as they are; anything else in it, and Lyon
+  tessellates it as before with the non-zero rule.
+- Each triangle is drawn on its own, as Flash draws `drawTriangles`: two
+  that overlap are both drawn instead of cancelling under even-odd (the
+  "winding behavior" stub, and the reason ruffle#24254, open, also takes the
+  triangles out of tessellation). `hit_test` counts a point in any of them.
+- Texture coordinates (`uvtData`) are still ignored, as upstream.
+- Ruffle's `avm2/graphics_draw_triangles` image test now compares with Flash
+  Player's picture (`output.expected.png` of upstream master, where the test
+  is a known failure) and passes with the PR's settings: 996 outliers, all
+  antialiasing, under the 1 100 allowed.
+
+On the console, the same race of Police Car Drift: render 13.6 -> 5.9 ms,
+frame 67 -> 59.5 ms (medians of 40 slow frames, 1785 MHz), the picture
+unchanged.
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX

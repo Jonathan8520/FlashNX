@@ -2146,6 +2146,13 @@ pub extern "C" fn ruffle_init() -> c_int {
     if !fte_base {
         log(b"text: ftebase.off present -> FTE lines drawn from their top\n\0");
     }
+    // `sdmc:/switch/FlashNX/tridirect.off`: the triangles of drawTriangles go
+    // through Lyon's tessellation again, as upstream (#158).
+    let tri_direct = !backend::render::marker_present("tridirect.off");
+    ruffle_core::set_triangles_direct(tri_direct);
+    if !tri_direct {
+        log(b"shapes: tridirect.off present -> drawTriangles tessellated by Lyon\n\0");
+    }
     // `sdmc:/switch/FlashNX/spritecull.off`: a sprite's drawing is drawn even
     // when it cannot reach the screen, as upstream (#139).
     let sprite_cull = !backend::render::marker_present("spritecull.off");

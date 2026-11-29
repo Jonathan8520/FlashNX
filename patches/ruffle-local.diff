@@ -8197,6 +8197,24 @@ index 16b2c8f84..703cff22e 100644
      activation: &mut Activation<'_, 'gc>,
      rectangle: Rectangle<Twips>,
  ) -> Result<Value<'gc>, Error<'gc>> {
+diff --git a/core/src/avm2/globals/flash/display/graphics.rs b/core/src/avm2/globals/flash/display/graphics.rs
+index 95cc417d3..79652fc8d 100644
+--- a/core/src/avm2/globals/flash/display/graphics.rs
++++ b/core/src/avm2/globals/flash/display/graphics.rs
+@@ -1258,11 +1258,8 @@ fn draw_triangle_internal((a, b, c): Triangle, drawing: &mut Drawing, culling: T
+         return;
+     }
+ 
+-    drawing.draw_command(DrawCommand::MoveTo(a));
+-
+-    drawing.draw_command(DrawCommand::LineTo(b));
+-    drawing.draw_command(DrawCommand::LineTo(c));
+-    drawing.draw_command(DrawCommand::LineTo(a));
++    // FlashNX: the same four commands, noted as a triangle (#158).
++    drawing.draw_triangle(a, b, c);
+ }
+ 
+ /// Implements `Graphics.drawGraphicsData`
 diff --git a/core/src/avm2/globals/flash/display/loader.rs b/core/src/avm2/globals/flash/display/loader.rs
 index 20ed31f55..4f5ece21d 100644
 --- a/core/src/avm2/globals/flash/display/loader.rs
@@ -14201,10 +14219,10 @@ index 7c7047526..45fe4f773 100644
          context: &mut UpdateContext<'gc>,
          swf: Arc<SwfMovie>,
 diff --git a/core/src/drawing.rs b/core/src/drawing.rs
-index 6a87ca93d..b017b5708 100644
+index 6a87ca93d..891536831 100644
 --- a/core/src/drawing.rs
 +++ b/core/src/drawing.rs
-@@ -1,18 +1,63 @@
+@@ -1,18 +1,72 @@
  use crate::context::RenderContext;
 +use crate::tessellation_cache::{TessellationCache, render_scale};
  use ruffle_render::backend::{RenderBackend, ShapeHandle};
@@ -14228,6 +14246,15 @@ index 6a87ca93d..b017b5708 100644
 +
 +pub fn set_sprite_cull(enabled: bool) {
 +    SPRITE_CULL.store(enabled, Ordering::Relaxed);
++}
++
++/// FlashNX: a fill made only of `Graphics.drawTriangles` triangles is drawn
++/// as those triangles (`FillRule::Triangles`), not tessellated by Lyon;
++/// `tridirect.off` turns it off (FlashNX #158).
++static TRIANGLES_DIRECT: AtomicBool = AtomicBool::new(true);
++
++pub fn set_triangles_direct(enabled: bool) {
++    TRIANGLES_DIRECT.store(enabled, Ordering::Relaxed);
 +}
 +
 +/// FlashNX: whether a sprite with nothing to draw but an off-screen drawing
@@ -14269,7 +14296,7 @@ index 6a87ca93d..b017b5708 100644
      paths: Vec<DrawingPath>,
      bitmaps: Vec<BitmapInfo>,
      current_fill: Option<DrawingFill>,
-@@ -35,8 +80,10 @@ impl Drawing {
+@@ -35,8 +89,10 @@ impl Drawing {
      pub fn new() -> Self {
          Self {
              render_handle: OnceCell::new(),
@@ -14280,7 +14307,7 @@ index 6a87ca93d..b017b5708 100644
              paths: Vec::new(),
              bitmaps: Vec::new(),
              current_fill: None,
-@@ -52,8 +99,10 @@ impl Drawing {
+@@ -52,8 +108,10 @@ impl Drawing {
      pub fn from_swf_shape(shape: &swf::Shape) -> Self {
          let mut this = Self {
              render_handle: OnceCell::new(),
@@ -14291,7 +14318,7 @@ index 6a87ca93d..b017b5708 100644
              paths: Vec::new(),
              bitmaps: Vec::new(),
              current_fill: None,
-@@ -107,6 +156,7 @@ impl Drawing {
+@@ -107,6 +165,7 @@ impl Drawing {
      fn mark_dirty(&mut self) {
          self.is_empty = false;
          self.render_handle.take();
@@ -14299,7 +14326,16 @@ index 6a87ca93d..b017b5708 100644
      }
  
      /// Set fill style and reset fill rule to default.
-@@ -157,12 +207,14 @@ impl Drawing {
+@@ -143,6 +202,8 @@ impl Drawing {
+                 style,
+                 rule: rule.unwrap_or(self.default_winding_rule),
+                 commands: vec![DrawCommand::MoveTo(self.cursor)],
++                only_triangles: true,
++                has_triangles: false,
+             });
+         }
+         self.fill_start = self.cursor;
+@@ -157,12 +218,14 @@ impl Drawing {
          self.bitmaps.clear();
          self.edge_bounds = Default::default();
          self.shape_bounds = Default::default();
@@ -14314,7 +14350,7 @@ index 6a87ca93d..b017b5708 100644
      }
  
      pub fn set_line_style(&mut self, style: Option<LineStyle>) {
-@@ -175,6 +227,9 @@ impl Drawing {
+@@ -175,6 +238,9 @@ impl Drawing {
              }
          }
          if let Some(style) = style {
@@ -14324,13 +14360,50 @@ index 6a87ca93d..b017b5708 100644
              self.current_line = Some(DrawingLine {
                  style,
                  commands: vec![DrawCommand::MoveTo(self.cursor)],
-@@ -245,86 +300,181 @@ impl Drawing {
+@@ -204,6 +270,11 @@ impl Drawing {
+         // Add command to current fill.
+         if let Some(fill) = &mut self.current_fill {
+             fill.commands.push(command.clone());
++            // FlashNX: anything but a move that is not one of `draw_triangle`'s
++            // (which restores the flag) makes it an ordinary fill.
++            if add_to_bounds {
++                fill.only_triangles = false;
++            }
+         }
+         // Add command to current line.
+         let stroke_width = if let Some(line) = &mut self.current_line {
+@@ -233,6 +304,21 @@ impl Drawing {
+         self.mark_dirty()
+     }
+ 
++    /// FlashNX: one triangle of `Graphics.drawTriangles` (the same four
++    /// commands it always added), noted on the fill: a fill made of nothing
++    /// else is drawn as its triangles (`FillRule::Triangles`).
++    pub fn draw_triangle(&mut self, a: Point<Twips>, b: Point<Twips>, c: Point<Twips>) {
++        let only = self.current_fill.as_ref().map(|fill| fill.only_triangles);
++        self.draw_command(DrawCommand::MoveTo(a));
++        self.draw_command(DrawCommand::LineTo(b));
++        self.draw_command(DrawCommand::LineTo(c));
++        self.draw_command(DrawCommand::LineTo(a));
++        if let (Some(fill), Some(only)) = (&mut self.current_fill, only) {
++            fill.only_triangles = only;
++            fill.has_triangles = true;
++        }
++    }
++
+     pub fn add_bitmap(&mut self, bitmap: BitmapInfo) -> u16 {
+         let id = self.bitmaps.len() as u16;
+         self.bitmaps.push(bitmap);
+@@ -245,84 +331,179 @@ impl Drawing {
              return None;
          }
  
 -        let handle = self.render_handle.get_or_init(|| {
 -            let mut paths = Vec::with_capacity(self.paths.len());
--
++        let handle = self
++            .render_handle
++            .get_or_init(|| self.register(renderer, None));
+ 
 -            for path in &self.paths {
 -                match path {
 -                    DrawingPath::Fill(fill) => {
@@ -14349,9 +14422,8 @@ index 6a87ca93d..b017b5708 100644
 -                    }
 -                }
 -            }
-+        let handle = self
-+            .render_handle
-+            .get_or_init(|| self.register(renderer, None));
++        Some(handle.clone())
++    }
  
 -            if let Some(fill) = &self.current_fill {
 -                paths.push(DrawPath::Fill {
@@ -14360,29 +14432,12 @@ index 6a87ca93d..b017b5708 100644
 -                    winding_rule: fill.rule,
 -                })
 -            }
-+        Some(handle.clone())
-+    }
- 
--            for line in &self.pending_lines {
--                let mut commands = line.commands.to_owned();
--                let is_closed = if self.current_fill.is_some() {
--                    commands.push(DrawCommand::LineTo(self.fill_start));
--                    true
--                } else {
--                    self.cursor == self.fill_start
--                };
--                paths.push(DrawPath::Stroke {
--                    style: &line.style,
--                    commands,
--                    is_closed,
--                })
--            }
 +    /// FlashNX: the shape `register_or_replace` registers, tessellated at
 +    /// `scale` when one is given (see `render`).
 +    fn register(&self, renderer: &mut dyn RenderBackend, scale: Option<f32>) -> ShapeHandle {
 +        let mut paths = Vec::with_capacity(self.paths.len());
  
--            if let Some(line) = &self.current_line {
+-            for line in &self.pending_lines {
 -                let mut commands = line.commands.to_owned();
 -                let is_closed = if self.current_fill.is_some() {
 -                    commands.push(DrawCommand::LineTo(self.fill_start));
@@ -14401,7 +14456,7 @@ index 6a87ca93d..b017b5708 100644
 +                    paths.push(DrawPath::Fill {
 +                        style: &fill.style,
 +                        commands: fill.commands.to_owned(),
-+                        winding_rule: fill.rule,
++                        winding_rule: fill.path_rule(),
 +                    });
 +                }
 +                DrawingPath::Line(line) => {
@@ -14413,12 +14468,26 @@ index 6a87ca93d..b017b5708 100644
 +                }
              }
 +        }
-+
+ 
+-            if let Some(line) = &self.current_line {
+-                let mut commands = line.commands.to_owned();
+-                let is_closed = if self.current_fill.is_some() {
+-                    commands.push(DrawCommand::LineTo(self.fill_start));
+-                    true
+-                } else {
+-                    self.cursor == self.fill_start
+-                };
+-                paths.push(DrawPath::Stroke {
+-                    style: &line.style,
+-                    commands,
+-                    is_closed,
+-                })
+-            }
 +        if let Some(fill) = &self.current_fill {
 +            paths.push(DrawPath::Fill {
 +                style: &fill.style,
 +                commands: fill.commands.to_owned(),
-+                winding_rule: fill.rule,
++                winding_rule: fill.path_rule(),
 +            })
 +        }
  
@@ -14523,9 +14592,9 @@ index 6a87ca93d..b017b5708 100644
 +                true
 +            }
 +            None => true,
-         }
-     }
- 
++        }
++    }
++
 +    /// FlashNX (#139): `reaches_screen` for a sprite whose own transform `own`
 +    /// is not pushed yet, under `parent`: `render_base` leaves out a sprite
 +    /// with nothing else to draw when this is false, before the work of
@@ -14550,7 +14619,7 @@ index 6a87ca93d..b017b5708 100644
 +    fn off_screen(&self, context: &RenderContext, m: [f64; 6]) -> Option<bool> {
 +        if !self.shape_bounds.is_valid() {
 +            return None;
-+        }
+         }
 +        let stage = context.stage;
 +        let viewport = stage.viewport_matrix();
 +        let view = transformed_bounds(m64(&viewport), &stage.view_bounds());
@@ -14568,12 +14637,40 @@ index 6a87ca93d..b017b5708 100644
 +                || bounds[1] > view[3] + margin
 +                || bounds[3] < view[1] - margin,
 +        )
-+    }
-+
-     pub fn self_bounds(&self) -> Rectangle<Twips> {
-         self.shape_bounds
      }
-@@ -449,6 +599,37 @@ enum DrawingPath {
+ 
+     pub fn self_bounds(&self) -> Rectangle<Twips> {
+@@ -409,6 +590,7 @@ impl Drawing {
+             && self.cursor != self.fill_start
+         {
+             fill.commands.push(DrawCommand::LineTo(self.fill_start));
++            fill.only_triangles = false;
+             if let Some(line) = &mut self.current_line {
+                 line.commands.push(DrawCommand::LineTo(self.fill_start));
+             }
+@@ -434,6 +616,21 @@ struct DrawingFill {
+     style: FillStyle,
+     rule: FillRule,
+     commands: Vec<DrawCommand>,
++    /// FlashNX: every command since the fill began came from `draw_triangle`.
++    only_triangles: bool,
++    has_triangles: bool,
++}
++
++impl DrawingFill {
++    /// The rule the fill is tessellated with: its own, or `Triangles` for a
++    /// fill of `drawTriangles` triangles alone.
++    fn path_rule(&self) -> FillRule {
++        if self.only_triangles && self.has_triangles && TRIANGLES_DIRECT.load(Ordering::Relaxed) {
++            FillRule::Triangles
++        } else {
++            self.rule
++        }
++    }
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -449,6 +646,37 @@ enum DrawingPath {
      Line(DrawingLine),
  }
  
@@ -15567,7 +15664,7 @@ index 91bdb52df..d530d59b1 100644
  pub fn broadcast_frame_entered<'gc>(context: &mut UpdateContext<'gc>) {
      let enter_frame_evt = EventObject::bare_default_event(context, "enterFrame");
 diff --git a/core/src/lib.rs b/core/src/lib.rs
-index 6e5379213..0ff9ed111 100644
+index 6e5379213..f37ef1a79 100644
 --- a/core/src/lib.rs
 +++ b/core/src/lib.rs
 @@ -4,6 +4,9 @@
@@ -15624,7 +15721,7 @@ index 6e5379213..0ff9ed111 100644
 +};
 +pub use display_object::set_lazy_shapes;
 +pub use display_object::set_fte_baseline;
-+pub use drawing::{set_leaf_cull, set_sprite_cull, take_sprite_cull_stats};
++pub use drawing::{set_leaf_cull, set_sprite_cull, set_triangles_direct, take_sprite_cull_stats};
 +pub use display_object::{set_full_frame_skip, set_stage_skip, take_enter_skipped, take_subtrees_skipped};
  pub mod context;
  pub mod context_menu;
@@ -17281,6 +17378,147 @@ index 80ecf0517..001395fb7 100644
      fn update_texture(
          &mut self,
          handle: &BitmapHandle,
+diff --git a/render/src/shape_utils.rs b/render/src/shape_utils.rs
+index abe2c31ae..5e1e1ad33 100644
+--- a/render/src/shape_utils.rs
++++ b/render/src/shape_utils.rs
+@@ -11,6 +11,14 @@ const CUBIC_CURVE_TOLERANCE: f64 = 0.01;
+ pub enum FillRule {
+     EvenOdd,
+     NonZero,
++    /// FlashNX: the triangles of `Graphics.drawTriangles`, and nothing else.
++    /// Flash draws each one on its own (no winding between them: two that
++    /// overlap are both drawn), so the tessellator hands them to the GPU as
++    /// they are instead of through Lyon, which cut hundreds of triangles a
++    /// frame back into triangles (Police Car Drift, FlashNX #158: 10 ms of
++    /// an 80 ms frame). `Drawing` gives this rule to a fill made only of
++    /// `draw_triangle`s.
++    Triangles,
+ }
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, Debug, Enum, Hash)]
+@@ -40,6 +48,9 @@ impl From<FillRule> for lyon::path::FillRule {
+         match rule {
+             FillRule::EvenOdd => lyon::path::FillRule::EvenOdd,
+             FillRule::NonZero => lyon::path::FillRule::NonZero,
++            // Only reached when a path of `Triangles` is not one after all
++            // (the tessellator falls back to Lyon): every triangle filled.
++            FillRule::Triangles => lyon::path::FillRule::NonZero,
+         }
+     }
+ }
+@@ -56,7 +67,8 @@ impl FillRule {
+     pub fn hit_test(self, winding_number: i32) -> bool {
+         match self {
+             Self::EvenOdd => winding_number & 0b1 != 0,
+-            Self::NonZero => winding_number != 0,
++            // FlashNX: a point in any of the triangles (#158).
++            Self::NonZero | Self::Triangles => winding_number != 0,
+         }
+     }
+ }
+diff --git a/render/src/tessellator.rs b/render/src/tessellator.rs
+index 55d6bc843..fa3c9167f 100644
+--- a/render/src/tessellator.rs
++++ b/render/src/tessellator.rs
+@@ -1,5 +1,5 @@
+ use crate::bitmap::BitmapSource;
+-use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, GradientType};
++use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, FillRule, GradientType};
+ use indexmap::IndexSet;
+ use lyon::path::Path;
+ use lyon::tessellation::{
+@@ -56,12 +56,31 @@ impl ShapeTessellator {
+         self.lyon_mesh = VertexBuffers::new();
+ 
+         for path in shape.paths {
++            // FlashNX (#158): a fill of `drawTriangles` triangles alone goes to
++            // the GPU as those triangles; `None` when it is not one after all,
++            // and Lyon tessellates it as before.
++            let direct = match &path {
++                DrawPath::Fill {
++                    winding_rule: FillRule::Triangles,
++                    commands,
++                    ..
++                } => triangles_of(commands),
++                _ => None,
++            };
+             let (fill_style, lyon_path, next_is_stroke) = match &path {
+                 DrawPath::Fill {
+                     style,
+                     commands,
+                     winding_rule: _,
+-                } => (*style, ruffle_path_to_lyon_path(commands, true), false),
++                } => (
++                    *style,
++                    if direct.is_some() {
++                        Path::new()
++                    } else {
++                        ruffle_path_to_lyon_path(commands, true)
++                    },
++                    false,
++                ),
+                 DrawPath::Stroke {
+                     style,
+                     commands,
+@@ -160,6 +179,23 @@ impl ShapeTessellator {
+             }
+             self.is_stroke = next_is_stroke;
+ 
++            if let Some(triangles) = direct {
++                let point = |p: swf::Point<swf::Twips>| Vertex {
++                    x: p.x.to_pixels() as f32,
++                    y: p.y.to_pixels() as f32,
++                    color,
++                };
++                for [a, b, c] in triangles {
++                    let base = self.lyon_mesh.vertices.len() as u32;
++                    self.lyon_mesh.vertices.extend([point(a), point(b), point(c)]);
++                    self.lyon_mesh.indices.extend([base, base + 1, base + 2]);
++                }
++                if needs_flush {
++                    self.flush_draw(draw);
++                }
++                continue;
++            }
++
+             let mut buffers_builder =
+                 BuffersBuilder::new(&mut self.lyon_mesh, RuffleVertexCtor { color });
+             let result = match path {
+@@ -382,6 +418,33 @@ fn swf_bitmap_to_gl_matrix(
+     [[a, d, 0.0], [b, e, 0.0], [c, f, 1.0]]
+ }
+ 
++/// FlashNX (#158): the triangles of a `FillRule::Triangles` path, as
++/// `Drawing::draw_triangle` writes them (a move, two lines and a line back to
++/// the start), after the moves a fill begins with. `None` for anything else.
++fn triangles_of(commands: &[DrawCommand]) -> Option<Vec<[swf::Point<swf::Twips>; 3]>> {
++    let mut out = Vec::with_capacity(commands.len() / 4);
++    let mut i = 0;
++    while i < commands.len() {
++        let DrawCommand::MoveTo(a) = &commands[i] else {
++            return None;
++        };
++        match (commands.get(i + 1), commands.get(i + 2), commands.get(i + 3)) {
++            // A move left as it is: the fill's own first one, or a last one.
++            (None, _, _) | (Some(DrawCommand::MoveTo(_)), _, _) => i += 1,
++            (
++                Some(DrawCommand::LineTo(b)),
++                Some(DrawCommand::LineTo(c)),
++                Some(DrawCommand::LineTo(back)),
++            ) if back == a => {
++                out.push([*a, *b, *c]);
++                i += 4;
++            }
++            _ => return None,
++        }
++    }
++    Some(out)
++}
++
+ fn ruffle_path_to_lyon_path(commands: &[DrawCommand], is_closed: bool) -> Path {
+     fn point(point: swf::Point<swf::Twips>) -> lyon::math::Point {
+         lyon::math::Point::new(point.x.to_pixels() as f32, point.y.to_pixels() as f32)
 diff --git a/render/src/utils.rs b/render/src/utils.rs
 index abfc71419..3010d2e4f 100644
 --- a/render/src/utils.rs
@@ -17446,6 +17684,29 @@ index b010ec115..62d6148dd 100644
 +# Correct handling requires per-vtable lookup; with flattened vtables, overridden
 +# traits would need to be hackily promoted ahead of inherited traits.
 +known_failure = true
+diff --git a/tests/tests/swfs/avm2/graphics_draw_triangles/output.expected.png b/tests/tests/swfs/avm2/graphics_draw_triangles/output.expected.png
+index 4fdb412dc..11f2bd9b0 100644
+Binary files a/tests/tests/swfs/avm2/graphics_draw_triangles/output.expected.png and b/tests/tests/swfs/avm2/graphics_draw_triangles/output.expected.png differ
+diff --git a/tests/tests/swfs/avm2/graphics_draw_triangles/test.toml b/tests/tests/swfs/avm2/graphics_draw_triangles/test.toml
+index f5d7e5d88..86de646b1 100644
+--- a/tests/tests/swfs/avm2/graphics_draw_triangles/test.toml
++++ b/tests/tests/swfs/avm2/graphics_draw_triangles/test.toml
+@@ -1,9 +1,12 @@
+ num_ticks = 1
+ 
+-# TODO This output differs from FP due to the
+-#   winding behavior not being implemented.
++# FlashNX: output.expected.png is Flash Player's (upstream master). Each
++#   triangle is drawn on its own since FlashNX #158, as Flash does; the
++#   outliers are antialiasing, as in ruffle#24254.
+ [image_comparisons.output]
+ trigger = 1
++tolerance = 1
++max_outliers = 1100
+ 
+ [player_options]
+-with_renderer = { optional = false, quality = "low" }
++with_renderer = { optional = false, quality = "high" }
 diff --git a/tests/tests/swfs/avm2/property_priority/Base.as b/tests/tests/swfs/avm2/property_priority/Base.as
 new file mode 100644
 index 000000000..317de39a8
