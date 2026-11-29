@@ -1849,6 +1849,18 @@ pub(crate) struct State {
     fp_site_first: Option<std::vec::Vec<crate::sources::flashpoint::CatalogEntry>>,
     /// That second try already ran for this search.
     fp_site_asked: bool,
+    /// The rest of the results list, while there is some (`FpPaging`).
+    fp_paging: Option<FpPaging>,
+    /// The route's count of the games the list answers, shown while the list
+    /// is not all there.
+    fp_total: usize,
+    /// A next page is on its way.
+    fp_more: bool,
+    /// No next page is asked before this tick, after one failed.
+    fp_more_wait: u64,
+    /// The answer on its way is a search's first, not the same list asked in
+    /// another order: it sets the count, and may be tried again (#131, #155).
+    fp_fresh: bool,
     /// The Flashpoint results page shows a search that failed (`cover_msg` says
     /// why) rather than one that found nothing.
     fp_error: bool,
@@ -1959,6 +1971,78 @@ enum ShelfPhase {
     Failed,
 }
 
+/// One of the searches a results list is read from, a page at a time: a
+/// search of the route without its page, and the order it is read in.
+#[derive(Clone)]
+struct FpPart {
+    url: std::string::String,
+    /// The route's field ("title", "developer", "releaseDate").
+    sort: &'static str,
+    desc: bool,
+}
+
+/// The rest of a results list, still to come from Flashpoint: the page kept
+/// the first sixty games of the first answer before, so "coolmath" (333
+/// games) stopped at C, and its Z to A order began at C too. The next page is
+/// asked as the player nears the end of those shown (`fp_more_wanted`), in the
+/// route's order, so a page lands after the last one without moving anything.
+#[derive(Clone)]
+struct FpPaging {
+    /// The search the list answers, as first asked: the parts are made from
+    /// it again when the order changes.
+    base: std::string::String,
+    /// The searches the list is read from in turn: the search itself, or, for
+    /// an order on the developer or the date, its games that have one then
+    /// those that do not, which is where `sort_fp_candidates` puts them.
+    parts: std::vec::Vec<FpPart>,
+    part: usize,
+    /// Pages of `parts[part]` read, and how many it has (0 until its first).
+    page: u32,
+    pages: u32,
+    /// Games added once the last part is read: what the words found that the
+    /// search by site did not (#155).
+    extras: std::vec::Vec<crate::sources::flashpoint::CatalogEntry>,
+}
+
+impl FpPaging {
+    /// The list of `base` in `order` (`fp_sort`).
+    fn new(base: &str, order: (u8, bool), extras: std::vec::Vec<crate::sources::flashpoint::CatalogEntry>) -> FpPaging {
+        use crate::sources::flashpoint::with_query;
+        let part = |url: std::string::String, sort: &'static str, desc: bool| FpPart { url, sort, desc };
+        let parts = match order.0 {
+            1 => std::vec![
+                part(with_query(base, " -dev=\"\""), "developer", order.1),
+                part(with_query(base, " dev=\"\""), "title", false),
+            ],
+            // Newest first unless reversed, as `sort_fp_candidates`.
+            2 => std::vec![
+                part(with_query(base, " releaseDate>1900"), "releaseDate", !order.1),
+                part(with_query(base, " releaseDate<1900"), "title", false),
+            ],
+            _ => std::vec![part(base.to_string(), "title", order.1)],
+        };
+        FpPaging { base: base.to_string(), parts, part: 0, page: 0, pages: 0, extras }
+    }
+
+    /// The next page to ask.
+    fn next_url(&self) -> std::string::String {
+        let p = &self.parts[self.part];
+        crate::sources::flashpoint::page_url(&p.url, self.page + 1, p.sort, p.desc)
+    }
+}
+
+/// Games a results list holds at most, however far the player scrolls: twenty
+/// pages, a few megabytes of entries, far past anyone's patience.
+const FP_LIST_MAX: usize = 2000;
+
+/// The next page is asked once the player is this close to the end of those
+/// shown: three rows, about the time a page takes to come.
+const FP_MORE_AHEAD: usize = 15;
+
+/// The last game of the grid's first screen and the row under it, as
+/// `render::FP_LAST_SHOWN` says it once the grid is drawn.
+const FP_FIRST_SCREEN: usize = (FP_GALLERY_ROWS + 1) * FP_GALLERY_COLS - 1;
+
 /// One discovery shelf of the importer home (`sources::discover`).
 #[derive(Clone)]
 struct Shelf {
@@ -1985,6 +2069,8 @@ struct Shelf {
     items: std::vec::Vec<crate::sources::flashpoint::CatalogEntry>,
     /// Every game the search found: the studio's "see all" count.
     total: usize,
+    /// The search has more pages than the one read: the count says "100+".
+    more: bool,
     phase: ShelfPhase,
     /// Thumbnail-pool slot of the search in flight, -1 when none.
     slot: i32,
@@ -2006,6 +2092,7 @@ impl Shelf {
         seen: std::vec::Vec::new(),
         items: std::vec::Vec::new(),
         total: 0,
+        more: false,
         phase: ShelfPhase::Idle,
         slot: -1,
         failed_at: 0,
@@ -2092,6 +2179,11 @@ static LIBRARY: Mutex<State> = Mutex::new(State {
     fp_relaxed: false,
     fp_site_first: None,
     fp_site_asked: false,
+    fp_paging: None,
+    fp_total: 0,
+    fp_more: false,
+    fp_more_wait: 0,
+    fp_fresh: false,
     fp_error: false,
     fp_size_pending: false,
     fp_size_slot: -1,
@@ -7973,12 +8065,12 @@ fn draw_importer_home(backend: &mut SwitchRenderBackend, selection: usize, scrol
             .map(|(title, thumb, installed)| ShelfTile { title, thumb, installed: *installed })
             .collect()
     });
-    // The search keeps sixty games at most: a studio that reaches it has
-    // more, and says so ("60+").
+    // The shelf reads one page of the studio's games: a studio with more
+    // says so ("100+"); "see all" shows every one.
     let studio_count = {
         let n = snaps[0].total;
         let label = crate::loc_ui::games(n);
-        if n >= crate::sources::gamezip::SEARCH_MAX {
+        if snaps[0].more {
             label.replacen(&n.to_string(), &std::format!("{}+", n), 1)
         } else {
             label
@@ -8041,6 +8133,7 @@ struct ShelfSnap {
     /// the card (by name, the question A asks before playing it).
     tiles: std::vec::Vec<(std::string::String, std::string::String, bool)>,
     total: usize,
+    more: bool,
 }
 
 /// The two shelves as the home draws them.
@@ -8068,6 +8161,7 @@ fn shelf_snaps(s: &State) -> [ShelfSnap; 2] {
             sub,
             tiles,
             total: shelf.total,
+            more: shelf.more,
         }
     })
 }
@@ -9036,6 +9130,7 @@ fn studio_hunt_land(bytes: &[u8]) -> bool {
     sort_fp_candidates(&mut items, (0, false));
     shelf.items = items;
     shelf.total = all.len();
+    shelf.more = crate::sources::flashpoint::api_counts(bytes).1 > 1;
     shelf.studio = name.clone();
     shelf.phase = ShelfPhase::Ready;
     shelf.slot = -1;
@@ -9093,8 +9188,24 @@ fn open_fp_page(
     // A fresh result set: snap the glide and the tiles' clocks to rest.
     crate::backend::render::gallery_anim_reset();
     crate::backend::render::tile_open_reset();
-    let started = url.map(net::start_get_async);
+    // A search that has pages is read a page at a time, by name (`FpPaging`);
+    // a random pick is one answer.
+    let paging = url
+        .filter(|u| crate::sources::flashpoint::pageable(u))
+        .map(|u| FpPaging::new(u, (0, false), std::vec::Vec::new()));
+    let ask = match (&paging, url) {
+        (Some(p), _) => Some(p.next_url()),
+        (None, u) => u.map(str::to_string),
+    };
+    let started = ask.as_deref().map(net::start_get_async);
+    // The grid's first screen, not where the last list was scrolled to.
+    crate::backend::render::FP_LAST_SHOWN.store(FP_FIRST_SCREEN, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut s) = LIBRARY.lock() {
+        s.fp_paging = paging;
+        s.fp_total = 0;
+        s.fp_more = false;
+        s.fp_more_wait = 0;
+        s.fp_fresh = true;
         s.cover_candidates = kept;
         s.fp_query = query.to_string();
         s.fp_studio = studio;
@@ -11068,23 +11179,51 @@ fn handle_fp_gallery_input(s: &mut State, button: &str, mut selection: usize, mu
     // hoisted; B folds the page back.
     if s.fp_error || total == 0 {
         if button == "B" {
+            // A studio's page whose first page held none of its games may
+            // be reading the next one.
+            if s.fp_more {
+                net::cancel_archive_fetch();
+                s.fp_more = false;
+            }
+            s.fp_paging = None;
             crate::backend::render::distant_reveal_begin_collapse();
         }
         return;
     }
     let cols = FP_GALLERY_COLS;
     let rows_visible = FP_GALLERY_ROWS;
+    // While the list is not all there its end is not the end: the cursor
+    // stops there (the next page is on its way) instead of coming round to
+    // the first game, nor round from the first to a last that is not one.
+    let whole = s.fp_paging.is_none();
+    let from = selection;
     match button {
         // Left / Right come round at the ends on a press and stop under a
         // hold, like the Play grid (Up / Down already did); the scroll below
         // follows the cursor wherever it lands.
-        "Left" | "StickLLeft" => selection = list_step_wrap(selection, -1, total),
-        "Right" | "StickLRight" => selection = list_step_wrap(selection, 1, total),
+        "Left" | "StickLLeft" => {
+            selection = list_step_wrap(selection, -1, total);
+            if !whole && selection > from {
+                selection = from;
+            }
+        }
+        "Right" | "StickLRight" => {
+            selection = list_step_wrap(selection, 1, total);
+            if !whole && selection < from {
+                selection = from;
+            }
+        }
         "Up" | "StickLUp" => {
             selection = grid_step(selection, false, cols, total);
+            if !whole && selection > from {
+                selection = from;
+            }
         }
         "Down" | "StickLDown" => {
             selection = grid_step(selection, true, cols, total);
+            if !whole && selection < from {
+                selection = from;
+            }
         }
         "A" => {
             fp_activate(s, selection, scroll);
@@ -11111,7 +11250,13 @@ fn handle_fp_gallery_input(s: &mut State, button: &str, mut selection: usize, mu
         }
         "B" => {
             // Fold the page back into what opened it; render lands on the
-            // importer row the search was asked from once it has.
+            // importer row the search was asked from once it has. A next page
+            // on its way is dropped with it.
+            if s.fp_more {
+                net::cancel_archive_fetch();
+                s.fp_more = false;
+            }
+            s.fp_paging = None;
             crate::backend::render::distant_reveal_begin_collapse();
             return;
         }
@@ -11499,6 +11644,7 @@ fn shelf_land(k: usize, bytes: Option<std::vec::Vec<u8>>, now: u64) {
             sort_fp_candidates(&mut items, (0, false));
             shelf.items = items;
             shelf.total = all.len();
+            shelf.more = crate::sources::flashpoint::api_counts(&b).1 > 1;
             shelf.studio = name.clone();
             shelf.phase = ShelfPhase::Ready;
             shelf.asked = 0;
@@ -11974,7 +12120,37 @@ fn handle_remote_sort_modal_input(
                 SORT_TARGET_FP => {
                     s.fp_sort = (selection as u8, reverse);
                     let order = s.fp_sort;
-                    sort_fp_candidates(&mut s.cover_candidates, order);
+                    match s.fp_paging.as_ref() {
+                        // The list is not all there: Flashpoint sorts it, and
+                        // its first page comes again in the new order, so Z
+                        // to A starts at Z (it started at the last game read).
+                        Some(p) => {
+                            let paging = FpPaging::new(&p.base, order, p.extras.clone());
+                            let url = paging.next_url();
+                            crate::backend::render::thumb_cancel_all();
+                            crate::backend::render::FP_LAST_SHOWN
+                                .store(FP_FIRST_SCREEN, std::sync::atomic::Ordering::Relaxed);
+                            log(&std::format!("library: flashpoint list asked again in order {:?}\n", order));
+                            s.cover_candidates.clear();
+                            s.fp_more = false;
+                            s.fp_fresh = false;
+                            match net::start_get_async(&url) {
+                                Ok(()) => {
+                                    s.fp_paging = Some(paging);
+                                    s.cover_msg.clear();
+                                    s.fp_loading = true;
+                                    s.fp_error = false;
+                                }
+                                Err(e) => {
+                                    s.fp_paging = None;
+                                    s.cover_msg = e;
+                                    s.fp_loading = false;
+                                    s.fp_error = true;
+                                }
+                            }
+                        }
+                        None => sort_fp_candidates(&mut s.cover_candidates, order),
+                    }
                     // Re-ordered list: snap the glide to the top (no streak).
                     crate::backend::render::gallery_anim_reset();
                     s.screen = Screen::FpGallery { selection: 0, scroll: 0 };
@@ -12728,22 +12904,51 @@ fn draw_files_page(
 /// The Flashpoint results (see `FpGrid`), from the state.
 fn draw_fp_page(backend: &mut SwitchRenderBackend, selection: usize, scroll: usize, interactive: bool) {
     use crate::backend::render::{FpGrid, FpState};
+    // A list read a page at a time can hold hundreds of games: only those
+    // near the screen and the cursor get their title, studio, year and tick
+    // (the rest are not drawn), which kept this frame's cost a screen's, not
+    // the list's. Two rows of margin each way cover a scroll between frames.
+    let last = crate::backend::render::FP_LAST_SHOWN.load(std::sync::atomic::Ordering::Relaxed);
+    let lo = last.saturating_sub((FP_GALLERY_ROWS + 4) * FP_GALLERY_COLS);
+    let hi = last + 2 * FP_GALLERY_COLS;
+    let near = |i: usize| (lo..=hi).contains(&i) || i == selection;
     let snap = LIBRARY.lock().ok().map(|s| {
         let c = &s.cover_candidates;
-        let titles: std::vec::Vec<std::string::String> = c.iter().map(|x| x.title.clone()).collect();
-        let devs: std::vec::Vec<std::string::String> = c.iter().map(|x| x.developer.trim().to_string()).collect();
-        let years: std::vec::Vec<std::string::String> =
-            c.iter().map(|x| crate::backend::render::imp_year(&x.release_date).to_string()).collect();
+        let titles: std::vec::Vec<std::string::String> =
+            c.iter().enumerate().map(|(i, x)| if near(i) { x.title.clone() } else { std::string::String::new() }).collect();
+        let devs: std::vec::Vec<std::string::String> = c
+            .iter()
+            .enumerate()
+            .map(|(i, x)| if near(i) { x.developer.trim().to_string() } else { std::string::String::new() })
+            .collect();
+        let years: std::vec::Vec<std::string::String> = c
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                if near(i) {
+                    crate::backend::render::imp_year(&x.release_date).to_string()
+                } else {
+                    std::string::String::new()
+                }
+            })
+            .collect();
         let urls: std::vec::Vec<std::string::String> = c.iter().map(|x| x.cover_url.clone()).collect();
         // Which hits are already in the library (the tick, and A = Jouer).
         let installed: std::vec::Vec<bool> = c
             .iter()
-            .map(|x| {
-                let name = fp_local_name(&s.entries, x);
-                s.entries.iter().any(|e| e.basename == name)
+            .enumerate()
+            .map(|(i, x)| {
+                near(i) && {
+                    let name = fp_local_name(&s.entries, x);
+                    s.entries.iter().any(|e| e.basename == name)
+                }
             })
             .collect();
-        let state = if s.fp_loading {
+        // More to come: the count is the search's, and the grid ends on
+        // waiting tiles. None yet but more to come (a studio's first page
+        // held none of its games): still searching.
+        let more = s.fp_paging.is_some();
+        let state = if s.fp_loading || (c.is_empty() && more && !s.fp_error) {
             FpState::Loading
         } else if s.fp_error {
             FpState::Error
@@ -12752,11 +12957,12 @@ fn draw_fp_page(backend: &mut SwitchRenderBackend, selection: usize, scroll: usi
         } else {
             FpState::Results
         };
+        let count = if more { s.fp_total.max(c.len()) } else { c.len() };
         let sort = remote_sort_phrase(SORT_TARGET_FP, s.fp_sort.0, s.fp_sort.1);
         let filter_on = s.fp_content_filter || on_shelf_page(&s);
-        (titles, devs, years, urls, installed, state, s.cover_msg.clone(), s.fp_query.clone(), filter_on, on_shelf_page(&s), sort)
+        (titles, devs, years, urls, installed, state, s.cover_msg.clone(), s.fp_query.clone(), filter_on, on_shelf_page(&s), sort, count, more)
     });
-    let Some((titles, devs, years, urls, installed, state, msg, query, filter_on, shelf_page, sort)) = snap else { return };
+    let Some((titles, devs, years, urls, installed, state, msg, query, filter_on, shelf_page, sort, count, more)) = snap else { return };
     let t: std::vec::Vec<&str> = titles.iter().map(|x| x.as_str()).collect();
     let d: std::vec::Vec<&str> = devs.iter().map(|x| x.as_str()).collect();
     let y: std::vec::Vec<&str> = years.iter().map(|x| x.as_str()).collect();
@@ -12775,105 +12981,253 @@ fn draw_fp_page(backend: &mut SwitchRenderBackend, selection: usize, scroll: usi
         filter_on,
         shelf_page,
         sort,
+        count,
+        more,
         interactive,
     });
 }
 
+/// Whether `c` is already in `list`: the same id, or the same title by the same
+/// developer (`parse_search`'s rule within a page, here across pages).
+fn fp_same_game(list: &[crate::sources::flashpoint::CatalogEntry], c: &crate::sources::flashpoint::CatalogEntry) -> bool {
+    let key = |x: &crate::sources::flashpoint::CatalogEntry| {
+        (x.title.trim().to_ascii_lowercase(), x.developer.trim().to_ascii_lowercase())
+    };
+    let k = key(c);
+    list.iter().any(|x| x.id == c.id || (!k.0.is_empty() && key(x) == k))
+}
+
+/// An answer of the route with the games the page in force leaves out taken
+/// out: a studio's games ("see all" on its shelf) are that studio's alone (the
+/// search matches a substring of the name), past the shelf's filter, so the
+/// page lists what the shelf drew from; a developer's or a publisher's, theirs
+/// alone; a bigger draw, past the shelves' filter too.
+fn fp_post_filter(bytes: &[u8]) -> std::vec::Vec<u8> {
+    use crate::sources::discover;
+    let (studio, draw, shelf, publisher) = LIBRARY
+        .lock()
+        .ok()
+        .map(|s| (s.fp_studio.clone(), s.fp_draw, s.fp_studio_shelf, s.fp_studio_pub))
+        .unwrap_or_default();
+    match (&studio, draw) {
+        (Some(name), _) if shelf => discover::family_filter(bytes, Some(name)),
+        (Some(name), _) if publisher => discover::same_publisher(bytes, name),
+        (Some(name), _) => discover::same_developer(bytes, name),
+        (None, true) => discover::family_filter(bytes, None),
+        _ => bytes.to_vec(),
+    }
+}
+
+/// After a page of `p` is read: true when there is more to read, `p` then set
+/// on the next page, of the same part or of the next one.
+fn fp_paging_advance(p: &mut FpPaging) -> bool {
+    if p.page < p.pages {
+        return true;
+    }
+    if p.part + 1 < p.parts.len() {
+        p.part += 1;
+        p.page = 0;
+        p.pages = 0;
+        return true;
+    }
+    false
+}
+
+/// A new first search for the results page, `url`, in place of the one that
+/// found too little (#131, #155): read a page at a time when it can be.
+/// Returns the address to ask.
+fn fp_restart(s: &mut State, url: &str) -> std::string::String {
+    let paging = crate::sources::flashpoint::pageable(url).then(|| FpPaging::new(url, s.fp_sort, std::vec::Vec::new()));
+    let ask = paging.as_ref().map_or_else(|| url.to_string(), |p| p.next_url());
+    s.fp_paging = paging;
+    s.fp_more = false;
+    s.fp_fresh = true;
+    ask
+}
+
+/// The next page of the results, when the player is near the end of those
+/// shown (`seen`, the furthest game the grid shows or the cursor is on) and
+/// none is on its way. Also called after a first page too short to fill the
+/// grid (a studio's page, most of a page left out as another studio's).
+fn fp_more_wanted(seen: usize) {
+    let now = unsafe { ruffle_tick_now() };
+    let url = {
+        let Ok(s) = LIBRARY.lock() else { return };
+        if s.fp_loading || s.fp_more || s.fp_error || now < s.fp_more_wait {
+            return;
+        }
+        let Some(p) = s.fp_paging.as_ref() else { return };
+        if seen + FP_MORE_AHEAD < s.cover_candidates.len() {
+            return;
+        }
+        p.next_url()
+    };
+    match net::start_get_async(&url) {
+        Ok(()) => {
+            if let Ok(mut s) = LIBRARY.lock() {
+                s.fp_more = true;
+            }
+        }
+        Err(e) => fp_more_fail(&e),
+    }
+}
+
+/// A next page that did not come: the list stays as it is, and the next page
+/// is asked again a few seconds later, if the player is still near the end.
+fn fp_more_fail(why: &str) {
+    log(&std::format!("library: flashpoint next page failed ({}), again in 3 s\n", why));
+    let now = unsafe { ruffle_tick_now() };
+    let freq = unsafe { ruffle_tick_freq() };
+    if let Ok(mut s) = LIBRARY.lock() {
+        s.fp_more = false;
+        s.fp_more_wait = now + 3 * freq;
+    }
+}
+
+/// A next page landed: its games after those shown, in the route's order.
+fn fp_more_land(bytes: &[u8]) {
+    let (_, pages) = crate::sources::flashpoint::api_counts(bytes);
+    let got = match crate::sources::gamezip::parse_search(&fp_post_filter(bytes)) {
+        Ok(list) => list,
+        Err(e) => {
+            fp_more_fail(&e);
+            return;
+        }
+    };
+    let Ok(mut s) = LIBRARY.lock() else { return };
+    s.fp_more = false;
+    let Some(mut p) = s.fp_paging.take() else { return };
+    p.page += 1;
+    p.pages = pages.max(p.page);
+    let (page, part) = (p.page, p.part);
+    let mut added = 0;
+    for c in got {
+        if !fp_same_game(&s.cover_candidates, &c) {
+            s.cover_candidates.push(c);
+            added += 1;
+        }
+    }
+    if fp_paging_advance(&mut p) && s.cover_candidates.len() < FP_LIST_MAX {
+        s.fp_paging = Some(p);
+    } else {
+        for c in p.extras {
+            if !fp_same_game(&s.cover_candidates, &c) {
+                s.cover_candidates.push(c);
+            }
+        }
+    }
+    log(&std::format!(
+        "library: flashpoint page {} (part {}) added {} games, {} shown{}\n",
+        page,
+        part + 1,
+        added,
+        s.cover_candidates.len(),
+        if s.fp_paging.is_some() { "" } else { ", the list is whole" }
+    ));
+}
+
 /// Poll the Flashpoint search in flight; the results fill the page when it
-/// lands, in name order (a draw comes in a random order, which reads as no
-/// order at all in a grid).
+/// lands. A list read a page at a time (`FpPaging`) keeps the route's order,
+/// so the next page lands after it without moving anything; one that came
+/// whole is put in the order in force (a draw comes in a random order, which
+/// reads as no order at all in a grid).
 fn poll_fp_search() {
     match net::tick_get_async() {
         net::GetPoll::Pending => {}
         net::GetPoll::Done(bytes) => {
+            if LIBRARY.lock().map(|s| s.fp_more).unwrap_or(false) {
+                fp_more_land(&bytes);
+                return;
+            }
             // "Relancer" on a studio's page looking for another studio: a step
             // of it, unless this studio is the one, whose games land below.
             let hunting = LIBRARY.lock().map(|s| s.fp_hunt > 0).unwrap_or(false);
             if hunting && studio_hunt_land(&bytes) {
                 return;
             }
-            // A studio's games ("see all" on its shelf): that studio's alone
-            // (the search matches a substring of the name), past the shelf's
-            // filter, so the page lists what the shelf drew from.
-            // A bigger draw: past the shelves' filter too, the shelf's own
-            // games among the results.
-            let (studio, seed, shelf, publisher) = LIBRARY
+            let (total, pages) = crate::sources::flashpoint::api_counts(&bytes);
+            let (studio, seed, fresh) = LIBRARY
                 .lock()
                 .ok()
-                .map(|s| (s.fp_studio.clone(), s.fp_draw.then(|| s.fp_seed.clone()), s.fp_studio_shelf, s.fp_studio_pub))
+                .map(|s| (s.fp_studio.clone(), s.fp_draw.then(|| s.fp_seed.clone()), s.fp_fresh))
                 .unwrap_or_default();
-            let bytes = match (&studio, &seed) {
-                (Some(name), _) if shelf => crate::sources::discover::family_filter(&bytes, Some(name)),
-                (Some(name), _) if publisher => crate::sources::discover::same_publisher(&bytes, name),
-                (Some(name), _) => crate::sources::discover::same_developer(&bytes, name),
-                (None, Some(_)) => crate::sources::discover::family_filter(&bytes, None),
-                _ => bytes,
-            };
-            let (mut cands, msg, failed) = match crate::sources::gamezip::parse_search(&bytes) {
+            let (mut cands, msg, failed) = match crate::sources::gamezip::parse_search(&fp_post_filter(&bytes)) {
                 Ok(list) => (list, std::string::String::new(), false),
                 Err(e) => (std::vec::Vec::new(), e, true),
             };
+            // The second tries below are for the first answer of a search for
+            // words, not for a page asked in another order.
+            let words = fresh && !failed && studio.is_none() && seed.is_none() && !hunting;
             // Nothing for the words typed: once more without their numbers
             // (#131, "Sonny 1", "Super Fighters 2"), the page titled with the
-            // words searched then. A search for words only, not a studio or a
-            // draw, and once.
-            if cands.is_empty() && !failed && studio.is_none() && seed.is_none() && !hunting {
-                let retry = LIBRARY.lock().ok().and_then(|s| {
+            // words searched then. Once.
+            if words && cands.is_empty() {
+                let retry = LIBRARY.lock().ok().and_then(|mut s| {
                     if s.fp_relaxed {
                         return None;
                     }
-                    crate::sources::flashpoint::words_without_numbers(&s.fp_typed)
-                        .map(|words| (words, s.fp_content_filter))
+                    let words = crate::sources::flashpoint::words_without_numbers(&s.fp_typed)?;
+                    let url = crate::sources::gamezip::search_url(&words, s.fp_content_filter);
+                    let ask = fp_restart(&mut s, &url);
+                    s.fp_relaxed = true;
+                    Some((words, ask))
                 });
-                if let Some((words, filter)) = retry {
+                if let Some((words, ask)) = retry {
                     log(&std::format!("library: flashpoint search found nothing, again as \"{}\"\n", words));
-                    let url = crate::sources::gamezip::search_url(&words, filter);
-                    if net::start_get_async(&url).is_ok() {
-                        if let Ok(mut s) = LIBRARY.lock() {
-                            s.fp_relaxed = true;
+                    let started = net::start_get_async(&ask).is_ok();
+                    if let Ok(mut s) = LIBRARY.lock() {
+                        if started {
                             s.fp_query = words;
+                        } else {
+                            // Not asked: the list below is the first search's, whole.
+                            s.fp_paging = None;
                         }
+                    }
+                    if started {
                         return;
                     }
                 }
             }
             // One word that found few games: perhaps the site they were played
             // on ("coolmath", #155), which the search for words does not read.
-            // Once more by where the archive took each game from; what the
-            // words found comes first, the site's games after it.
-            if !failed && studio.is_none() && seed.is_none() && !hunting {
+            // Once more by where the archive took each game from; the site's
+            // games come first, what only the words found after them.
+            let mut site_extras = None;
+            if words {
                 let first = LIBRARY.lock().ok().and_then(|mut s| s.fp_site_first.take());
                 if let Some(first) = first {
-                    let by_site = cands.len();
-                    let mut all = first;
-                    for c in std::mem::take(&mut cands) {
-                        if !all.iter().any(|x| x.id == c.id || x.title.eq_ignore_ascii_case(&c.title)) {
-                            all.push(c);
-                        }
-                    }
-                    all.truncate(crate::sources::gamezip::SEARCH_MAX);
-                    log(&std::format!("library: flashpoint search by site found {} games, {} shown\n", by_site, all.len()));
-                    cands = all;
-                } else if cands.len() < crate::sources::flashpoint::SITE_RETRY_BELOW {
-                    let retry = LIBRARY.lock().ok().and_then(|s| {
+                    log(&std::format!(
+                        "library: flashpoint search by site found {} games ({} in all), {} by the words\n",
+                        cands.len(),
+                        total,
+                        first.len()
+                    ));
+                    site_extras = Some(first);
+                } else if cands.len() < crate::sources::flashpoint::SITE_RETRY_BELOW && pages <= 1 {
+                    let retry = LIBRARY.lock().ok().and_then(|mut s| {
                         if s.fp_site_asked {
                             return None;
                         }
-                        crate::sources::flashpoint::site_word(&s.fp_typed).map(|w| (w, s.fp_content_filter))
+                        let word = crate::sources::flashpoint::site_word(&s.fp_typed)?;
+                        let url = crate::sources::gamezip::source_search_url(&word, s.fp_content_filter);
+                        Some((word, fp_restart(&mut s, &url)))
                     });
-                    if let Some((word, filter)) = retry {
+                    if let Some((word, ask)) = retry {
                         log(&std::format!(
                             "library: flashpoint search found {} games, again by the site \"{}\"\n",
                             cands.len(),
                             word
                         ));
-                        let url = crate::sources::gamezip::source_search_url(&word, filter);
-                        if net::start_get_async(&url).is_ok() {
+                        if net::start_get_async(&ask).is_ok() {
                             if let Ok(mut s) = LIBRARY.lock() {
                                 s.fp_site_asked = true;
                                 s.fp_site_first = Some(cands);
                             }
                             return;
+                        }
+                        // Not asked: the words' list below, whole (one page).
+                        if let Ok(mut s) = LIBRARY.lock() {
+                            s.fp_paging = None;
                         }
                     }
                 }
@@ -12882,35 +13236,84 @@ fn poll_fp_search() {
             if let (Some(seed), false) = (seed, failed) {
                 lot = Some(seed.iter().map(|c| c.id.clone()).collect::<std::vec::Vec<_>>());
                 for c in seed {
-                    if !cands.iter().any(|x| x.id == c.id || x.title.eq_ignore_ascii_case(&c.title)) {
+                    if !fp_same_game(&cands, &c) {
                         cands.push(c);
                     }
                 }
             }
-            sort_fp_candidates(&mut cands, (0, false));
+            let short;
             if let Ok(mut s) = LIBRARY.lock() {
+                // The rest of the list, if any: read in the route's order from
+                // here on; a list that came whole is put in the order in force.
+                let mut rest = s.fp_paging.take().filter(|_| !failed);
+                if let Some(p) = rest.as_mut() {
+                    p.page = 1;
+                    p.pages = pages.max(1);
+                    if let Some(extras) = site_extras.take() {
+                        p.extras = extras;
+                    }
+                }
+                let more = rest.as_mut().map_or(false, fp_paging_advance);
+                if !more {
+                    let extras = rest.map(|p| p.extras).or(site_extras).unwrap_or_default();
+                    for c in extras {
+                        if !fp_same_game(&cands, &c) {
+                            cands.push(c);
+                        }
+                    }
+                    let order = s.fp_sort;
+                    sort_fp_candidates(&mut cands, order);
+                    s.fp_paging = None;
+                } else {
+                    s.fp_paging = rest;
+                }
+                // The count the header shows while the list is not all there:
+                // the search's own, kept when the order changes.
+                if s.fp_fresh {
+                    s.fp_total = total;
+                }
+                if more {
+                    log(&std::format!(
+                        "library: flashpoint first page, {} games of {}, {} pages\n",
+                        cands.len(),
+                        s.fp_total,
+                        pages
+                    ));
+                }
                 // A draw's list, kept for "see more" opened again on this lot.
                 if let Some(lot) = lot {
                     s.fp_draw_last = Some((lot, cands.clone()));
                 }
+                short = more && cands.len() < FP_GALLERY_COLS * FP_GALLERY_ROWS;
                 s.cover_candidates = cands;
                 s.cover_msg = msg;
                 s.fp_loading = false;
                 s.fp_error = failed;
-                s.fp_sort = (0, false);
+                s.fp_fresh = false;
+            } else {
+                return;
+            }
+            // Too few to fill the grid with more to come: the next page now.
+            if short {
+                fp_more_wanted(0);
             }
         }
         net::GetPoll::Error(e) => {
+            if LIBRARY.lock().map(|s| s.fp_more).unwrap_or(false) {
+                fp_more_fail(&e);
+                return;
+            }
             if let Ok(mut s) = LIBRARY.lock() {
+                s.fp_paging = None;
                 // The second try by site failed (#155): what the words found.
                 if let Some(mut first) = s.fp_site_first.take() {
                     log(&std::format!("library: flashpoint search by site failed ({}), the words' games shown\n", e));
-                    sort_fp_candidates(&mut first, (0, false));
+                    let order = s.fp_sort;
+                    sort_fp_candidates(&mut first, order);
                     s.cover_candidates = first;
                     s.cover_msg = std::string::String::new();
                     s.fp_loading = false;
                     s.fp_error = false;
-                    s.fp_sort = (0, false);
                     return;
                 }
                 s.cover_candidates = std::vec::Vec::new();
@@ -14030,8 +14433,15 @@ pub fn render(backend: &mut SwitchRenderBackend) {
             // back: B cancelled the search, whose handle now answers with an
             // error, and the fold shows the waiting page it started from.
             let folding = reveal.map_or(false, |(_, collapsing, _)| collapsing);
-            if !folding && LIBRARY.lock().map(|s| s.fp_loading).unwrap_or(false) {
+            if !folding && LIBRARY.lock().map(|s| s.fp_loading || s.fp_more).unwrap_or(false) {
                 poll_fp_search();
+            }
+            // The next page of the list, once the player nears the end of
+            // what is shown: the cursor, or the last row the grid shows (a
+            // finger scrolls it without moving the cursor).
+            if !folding && reveal.is_none() {
+                let shown = crate::backend::render::FP_LAST_SHOWN.load(std::sync::atomic::Ordering::Relaxed);
+                fp_more_wanted(selection.max(shown));
             }
             drive_fp_details();
             // A translation that comes after its window closed is kept for
@@ -14066,6 +14476,8 @@ pub fn render(backend: &mut SwitchRenderBackend) {
                         s.fp_error = false;
                         s.fp_loading = false;
                         s.fp_size_slot = -1;
+                        s.fp_paging = None;
+                        s.fp_more = false;
                         let row = s.import_return_row;
                         s.screen = distant_idle_at(&s, row);
                     }
@@ -14075,6 +14487,11 @@ pub fn render(backend: &mut SwitchRenderBackend) {
             }
         }
         Screen::FpDetails { selection, scroll, size } => {
+            // A next page of the results behind, landing while the window is
+            // up (the translation waits for it).
+            if LIBRARY.lock().map(|s| s.fp_more).unwrap_or(false) {
+                poll_fp_search();
+            }
             drive_fp_details();
             // The page it was opened on stays behind the window: the results,
             // or the importer home for a shelf's game.
@@ -14108,7 +14525,7 @@ pub fn render(backend: &mut SwitchRenderBackend) {
                 // X's translation: asked for here when it is on, and not while
                 // a search of the page behind is on its way (the request would
                 // cancel it).
-                let searching = LIBRARY.lock().map(|s| s.fp_loading).unwrap_or(true);
+                let searching = LIBRARY.lock().map(|s| s.fp_loading || s.fp_more).unwrap_or(true);
                 if let Some(msg) = crate::translate::drive(Some((&id, &desc)), !searching) {
                     if let Ok(mut s) = LIBRARY.lock() {
                         set_toast(&mut s, msg, TOAST_ERR);

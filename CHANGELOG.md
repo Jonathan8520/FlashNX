@@ -12,6 +12,7 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 ### Changed
 
 - **A Flashpoint search of one word also looks at the website the games came from** (#155). The search reads a game's title, developer and publisher, so "coolmath" found 6 games (the publisher is written "Cool Math Games"); it now shows the Flash games Flashpoint took from Coolmath Games. The same goes for "armorgames", "notdoppler" or "addictinggames", which found 0 to 2 games. This second look happens only when one word finds fewer than 20 games.
+- **Flashpoint results no longer stop at 60 games.** A search and a studio's games now list every game Flashpoint has: the next 100 load as you near the bottom, and the count at the top is the whole search's. "coolmath" showed 60 games, A to C; it now shows all 331. Sorting a list that has not all loaded asks Flashpoint for it in the new order, so Z to A starts at Z and the newest come first.
 
 ## v2.1.1 (2026-11-19)
 

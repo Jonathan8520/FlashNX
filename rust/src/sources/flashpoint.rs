@@ -109,6 +109,43 @@ pub fn words_without_numbers(text: &str) -> Option<std::string::String> {
     (!kept.is_empty() && kept.len() < words.len()).then(|| kept.join(" "))
 }
 
+/// Whether a search of the route (`api_url`) can be read a page at a time: a
+/// random pick has no pages, each ask is another pick.
+pub fn pageable(url: &str) -> bool {
+    url.starts_with(API_SEARCH) && !url.contains("&random=true")
+}
+
+/// Page `page` (from 1) of a search of the route, in the route's order on
+/// `sort` ("title", "developer" or "releaseDate"). The route puts the entries
+/// that have no value first going up and last going down, so an order on a
+/// field that can be empty is asked in two parts (`with_query`).
+pub fn page_url(base: &str, page: u32, sort: &str, desc: bool) -> std::string::String {
+    std::format!("{}&page={}&sort={}&dir={}", base, page, sort, if desc { "desc" } else { "asc" })
+}
+
+/// A search of the route with `more` added to its query, as `api_url` encodes
+/// it: the fields that split an order in two, `-dev=""` / `dev=""` (a developer
+/// or none) and `releaseDate>1900` / `releaseDate<1900` (a date or none; the
+/// route reads no `-` before a `>`). Checked on the route, 2026-11-29: for
+/// `source:"coolmath"`, 252 + 81 and 226 + 107 make the 333.
+pub fn with_query(base: &str, more: &str) -> std::string::String {
+    match base.find("&limit=") {
+        Some(at) => std::format!("{}{}{}", &base[..at], net::url_encode_path(more), &base[at..]),
+        None => base.to_string(),
+    }
+}
+
+/// The route's count of the games a search matches and of its pages, `(0, 0)`
+/// for an answer that has none (a random pick).
+pub fn api_counts(bytes: &[u8]) -> (usize, u32) {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return (0, 0);
+    };
+    let total = json.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let pages = json.get("pages").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    (total, pages)
+}
+
 /// A search of one word may be the name of the site the games were played on,
 /// written as its address writes it: "coolmath" (#155), "armorgames",
 /// "notdoppler", "addictinggames". The search for words reads the title, the

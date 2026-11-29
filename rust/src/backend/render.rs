@@ -1855,7 +1855,7 @@ pub(crate) use pages::importer::{
     import_sel_rect,
     FilesPage, ImportProgress, ImportStep, ImporterHome, ShelfAction, ShelfTile, ShelfView, SourceRow, StepState,
 };
-pub(crate) use pages::flashpoint::{FpDetailsView, FpGrid, FpState};
+pub(crate) use pages::flashpoint::{FpDetailsView, FpGrid, FpState, FP_LAST_SHOWN};
 pub(crate) use kit::sheet::SHEET_MARGIN;
 pub(crate) use kit::cover::cover_square_rgb;
 
@@ -7527,9 +7527,10 @@ fn thumb_lookup(url: &str) -> Option<ThumbTex> {
         .and_then(|c| c.iter().find(|(u, _)| u == url).map(|(_, t)| *t))
 }
 
-/// Logos the cache holds at most: two searches' worth (60 results each). Past
-/// it the oldest go, so screens that never call `thumb_cache_clear` (the cover
-/// picker) cannot grow it without end either.
+/// Logos the cache holds at most: eight screens of the results grid. Past it
+/// the oldest go, so a long list read a page at a time, and the screens that
+/// never call `thumb_cache_clear` (the cover picker), cannot grow it without
+/// end; a logo scrolled back to after that is fetched again.
 const THUMB_CACHE_MAX: usize = 120;
 
 /// Give a cached logo's textures (the logo and its blurred backdrop) back to

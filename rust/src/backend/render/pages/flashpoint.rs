@@ -44,9 +44,21 @@ pub(crate) struct FpGrid<'a> {
     pub shelf_page: bool,
     /// The order in force, as its outcome.
     pub sort: &'a str,
+    /// The games the header counts: the search's own count while the list is
+    /// not all there, the list's once it is.
+    pub count: usize,
+    /// More of the list to come (`library::FpPaging`): the grid ends on
+    /// waiting tiles, and the scrollbar measures the whole count.
+    pub more: bool,
     /// False under a window or a reveal: no shared glide, no touch table.
     pub interactive: bool,
 }
+
+/// The furthest game the results grid showed on its last frame, for the
+/// library to ask the next page before the player reaches the end
+/// (`library::fp_more_wanted`): a finger scrolls the grid without moving the
+/// cursor.
+pub static FP_LAST_SHOWN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// How far a tile grows when it opens, as on the Play grid.
 const LIFT: f32 = 0.05;
@@ -63,7 +75,7 @@ impl SwitchRenderBackend {
         let q = super::importer::imp_quote(g.query);
         let sub = match g.state {
             FpState::Loading => u.imp_fp_searching.replacen("{}", &q, 1),
-            FpState::Results => std::format!("{}  \u{00B7}  {}", q, crate::loc_ui::games(n)),
+            FpState::Results => std::format!("{}  \u{00B7}  {}", q, crate::loc_ui::games(g.count.max(n))),
             _ => q,
         };
         let badge_w = if n > 1 { self.imp_sort_badge(vw - crate::library::IMPORTER_MARGIN, 102.0, g.sort) + 24.0 } else { 0.0 };
@@ -251,6 +263,23 @@ impl SwitchRenderBackend {
                 self.kit_icon(bx + 5.0, by + CHIP * 0.5, 16.0, Icon::CircleCheck, col::OK);
             }
         }
+        // The rest of the list on its way: the last row filled, and one more,
+        // with the tiles a search waits on.
+        if g.more {
+            let upto = n.div_ceil(COLS) * COLS + COLS;
+            for i in n..upto {
+                let (x, y, w, h) = fp_tile_rect(i, scroll_px, vw);
+                if y + h < band_top - 8.0 || y > band_bot + 8.0 {
+                    continue;
+                }
+                self.kit_rrect(x, y, w, h, radius::TILE, col::TILE);
+                self.kit_icon(x + (w - 28.0) * 0.5, y + h * 0.5, 28.0, Icon::Hourglass, col::TEXT3);
+            }
+        }
+        if g.interactive {
+            let first_row = (scroll_px / pitch).max(0.0) as usize;
+            FP_LAST_SHOWN.store((first_row + ROWS + 1) * COLS - 1, core::sync::atomic::Ordering::Relaxed);
+        }
         // The ring hugs the lifted tile: the same growth, plus the brief snap
         // right after a move. Under a clip of its own, as tall as the band
         // plus what the lift, the snap and the ring itself add round a tile:
@@ -272,7 +301,9 @@ impl SwitchRenderBackend {
             scroll_px,
             pitch,
             ROWS,
-            rows_total,
+            // The whole list's rows while it is still coming, so the bar
+            // says how far there is to go.
+            if g.more { g.count.max(n).div_ceil(COLS) } else { rows_total },
         );
 
         // The selected game under the grid, as on the Play tab: its title,

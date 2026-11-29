@@ -150,8 +150,9 @@ pub fn segments(dev: &str) -> impl Iterator<Item = &str> {
 /// the name between quotes so that its spaces and colons stay in it;
 /// `family_filter` keeps the exact name). `filter` leaves out what the archive
 /// flags as extreme: always on a shelf, the player's choice on the results
-/// page (as for a search). The route gives a hundred games at most, by name: a
-/// studio can have more than 1 500, and the results page shows sixty anyway.
+/// page (as for a search). The route gives a hundred games at a time, by
+/// name: a studio can have more than 1 500, which the results page reads a
+/// page at a time (`library::FpPaging`).
 pub fn studio_url(name: &str, filter: bool) -> std::string::String {
     let query = std::format!("{} dev:\"{}\"", SHELF_QUERY, name.replace('"', ""));
     flashpoint::api_url(&query, ROUTE_MAX, !filter, false)
@@ -206,7 +207,7 @@ pub fn draw_url() -> std::string::String {
 }
 
 /// "See more" of the draw: as many games as the route gives, picked at random
-/// (the results show sixty).
+/// (a random pick has no pages: each ask is another pick).
 pub fn draw_more_url(filter: bool) -> std::string::String {
     flashpoint::api_url(SHELF_QUERY, ROUTE_MAX, !filter, true)
 }

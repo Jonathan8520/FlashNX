@@ -24,12 +24,11 @@ use std::io::{Read, Seek, SeekFrom};
 const GET_BASE: &str = "https://db-api.unstable.life/get";
 const ZIP_BASE: &str = "https://download.unstable.life/gib-roms/Games";
 
-/// Games a search keeps at most (`parse_search`).
-pub const SEARCH_MAX: usize = 60;
-
-/// Games a search asks the route for: all it gives, so the ones left out as
-/// not runnable or as repeats leave room for others before `SEARCH_MAX`.
-const SEARCH_ASK: usize = 100;
+/// Games a search asks the route for at a time: a page, the most it gives.
+/// The results page asks for the next one as the player nears the end
+/// (`library::fp_more_wanted`); it kept the first sixty of the first page
+/// before, so "coolmath" stopped at C.
+pub const SEARCH_ASK: usize = 100;
 
 /// db-api's download of a game's GameZIP, by UUID alone: the fallback for a
 /// game whose data date cannot be read (`zip_url`).
@@ -150,8 +149,8 @@ pub fn source_search_url(word: &str, filter: bool) -> std::string::String {
     flashpoint::api_url(&query, SEARCH_ASK, !filter, false)
 }
 
-/// Parse the route's answer (`flashpoint::api_games`) into up to 60 fetchable
-/// `CatalogEntry` hits. A game with game data downloads its GameZIP
+/// Parse the route's answer (`flashpoint::api_games`, a page of 100 games at
+/// most) into its fetchable `CatalogEntry` hits. A game with game data downloads its GameZIP
 /// (`zip_url`, from the newest of them); a legacy "loose" game has none, but
 /// its files live on the htdocs mirror, fetched via its launchCommand, so it is
 /// KEPT when that command maps to a usable htdocs URL (and dropped otherwise —
@@ -161,7 +160,6 @@ pub fn source_search_url(word: &str, filter: bool) -> std::string::String {
 pub fn parse_search(
     bytes: &[u8],
 ) -> Result<std::vec::Vec<flashpoint::CatalogEntry>, std::string::String> {
-    const MAX: usize = SEARCH_MAX;
     let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| {
         net::log(&std::format!("gamezip: search JSON parse failed: {}\n", e));
         crate::loc::err_json(&e.to_string())
@@ -205,9 +203,7 @@ pub fn parse_search(
         // but ONLY for a zipped game: we read the wrapper out of the GameZIP after
         // download to find the real entry SWF (see `resolve_html_launch_entry`).
         // A non-zipped HTML entry has no GameZIP to read the wrapper from, so it
-        // is dropped. This runs BEFORE the 60-game MAX cap, so freed slots fill
-        // with runnable games. (The importer also guards the download, as a
-        // backstop.)
+        // is dropped. (The importer also guards the download, as a backstop.)
         let runnable = launch_command_is_swf(&launch_command)
             || (zipped && launch_command_is_html(&launch_command));
         if !runnable {
@@ -215,7 +211,8 @@ pub fn parse_search(
         }
         let title = g.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
         // Dedup by id (exact repeats) then by title (same game, alternate rows),
-        // before the MAX cap so the grid fills with 60 DISTINCT games.
+        // within the page; the results page dedups across pages the same way
+        // (`library::fp_same_game`).
         if seen_ids.iter().any(|s| s == id) {
             continue;
         }
@@ -267,9 +264,6 @@ pub fn parse_search(
             size,
             description: str_of(g, "originalDescription").trim().to_string(),
         });
-        if out.len() >= MAX {
-            break;
-        }
     }
     Ok(out)
 }
