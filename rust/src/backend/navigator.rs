@@ -819,14 +819,105 @@ pub(crate) fn read_sidecar_file(path: &std::path::Path) -> Option<std::vec::Vec<
     Some(buf)
 }
 
+/// Variables the page was asked to set in the movie (`SetVariable` in a
+/// `javascript:` URL), set by `render_frame_with_dt` before the next frame.
+static PAGE_SET_VARIABLES: std::sync::Mutex<std::vec::Vec<(std::string::String, std::string::String)>> =
+    std::sync::Mutex::new(std::vec::Vec::new());
+
+/// The variables the page set since the last frame, each once.
+pub(crate) fn take_page_set_variables() -> std::vec::Vec<(std::string::String, std::string::String)> {
+    match PAGE_SET_VARIABLES.lock() {
+        Ok(mut q) if !q.is_empty() => q.drain(..).collect(),
+        _ => std::vec::Vec::new(),
+    }
+}
+
+/// The `SetVariable(name, value)` calls of a `javascript:` URL whose value
+/// needs no script to know: the page's address (`document.URL`,
+/// `location.href`...) or a string. The page then answers with the address
+/// FlashNX gives a page (`ei_page_url`, the game's `.html` in its Flashpoint
+/// tree). G Sensor (#157), behind the "uchinoko" lock of nuko.info, asks
+/// `javascript:void(window.document.hilgg.SetVariable('_root.urlcheck',
+/// document.URL))` and, with no answer within three seconds, reads the page as
+/// "unknown" and stops on "this file cannot be played".
+fn js_set_variables(js: &str) -> std::vec::Vec<(std::string::String, std::string::String)> {
+    const CALL: &str = "SetVariable(";
+    let mut out = std::vec::Vec::new();
+    let mut rest = js;
+    while let Some(at) = rest.find(CALL) {
+        rest = &rest[at + CALL.len()..];
+        let Some((name, after)) = js_string(rest) else { continue };
+        let Some(after) = after.trim_start().strip_prefix(',') else { continue };
+        let value = match js_string(after) {
+            Some((s, _)) => Some(s),
+            None => {
+                let end = after.find([')', ',', ';']).unwrap_or(after.len());
+                js_page_address(after[..end].trim()).then(crate::ei_page_url)
+            }
+        };
+        if let Some(v) = value {
+            out.push((name, v));
+        }
+    }
+    out
+}
+
+/// A JavaScript string literal at the start of `s` (after spaces): its text,
+/// and what follows it.
+fn js_string(s: &str) -> Option<(std::string::String, &str)> {
+    let s = s.trim_start();
+    let q = s.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+    let body = &s[1..];
+    let end = body.find(q)?;
+    Some((body[..end].to_string(), &body[end + 1..]))
+}
+
+/// Whether a JavaScript expression is the page's address.
+fn js_page_address(expr: &str) -> bool {
+    let mut e: std::string::String = expr.chars().filter(|c| !c.is_whitespace()).collect::<std::string::String>().to_ascii_lowercase();
+    loop {
+        let before = e.len();
+        for p in ["window.", "top.", "self.", "parent."] {
+            if let Some(r) = e.strip_prefix(p) {
+                e = r.to_string();
+            }
+        }
+        if e.len() == before {
+            break;
+        }
+    }
+    matches!(
+        e.as_str(),
+        "document.url"
+            | "document.documenturi"
+            | "document.location"
+            | "document.location.href"
+            | "location"
+            | "location.href"
+    )
+}
+
 impl NavigatorBackend for SidecarNavigator {
     fn navigate_to_url(
         &self,
-        _url: &str,
+        url: &str,
         _target: &str,
         _vars_method: Option<(NavigationMethod, IndexMap<String, String>)>,
     ) {
-        // No browser to hand off to on a console.
+        // No browser to hand off to on a console. But a page's JavaScript can
+        // be asked to set a variable of the movie, and some games wait for it
+        // (#157): answered here when it asks for the page's address or a
+        // string, which needs no script to know.
+        let lower = url.trim_start().to_ascii_lowercase();
+        if lower.starts_with("javascript:") {
+            let sets = js_set_variables(url);
+            if sets.is_empty() {
+                let shown: std::string::String = url.chars().take(160).collect();
+                crate::log_str(&std::format!("page: javascript: URL not run: {}\n", shown));
+            } else if let Ok(mut q) = PAGE_SET_VARIABLES.lock() {
+                q.extend(sets);
+            }
+        }
     }
 
     fn fetch(&self, request: Request) -> OwnedFuture<Box<dyn SuccessResponse>, ErrorResponse> {

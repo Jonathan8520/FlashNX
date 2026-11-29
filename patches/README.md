@@ -1224,6 +1224,22 @@ Ruffle's `avm2/text` (13) and `avm2/edittext` (66) tests pass unchanged.
 Validated on the console with Ben 10 Omniverse Collection (title, alien
 select, instructions).
 
+**`core/src/player.rs`: `Player::set_avm1_variable`, what a page's
+`SetVariable` does (FlashNX #157).**
+
+A browser lets the page's JavaScript set an AS2 variable of the movie
+(`movie.SetVariable("_root.x", value)`); Ruffle has no such entry point.
+This one sets `path` to a string from the root clip, as an ActionScript
+`set` would (`Activation::from_nothing` + `set_variable`), and returns false
+for an AS3 movie. FlashNX calls it between two frames for the
+`javascript:` URLs whose `SetVariable` asks for the page's address or a
+string (`navigator.rs`, `js_set_variables`). G Sensor (HILG, 2009) sits
+behind the "uchinoko" lock of nuko.info, which asks
+`javascript:void(window.document.hilgg.SetVariable('_root.urlcheck',
+document.URL))` and, with no answer within three seconds, reads the page as
+"unknown" and stops on its "this file cannot be played" message. Validated
+on the console: the lock says "allowable address" and the game plays.
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX

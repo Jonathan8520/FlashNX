@@ -16326,7 +16326,7 @@ index a231dc080..6bddaeb2a 100644
      }
  }
 diff --git a/core/src/player.rs b/core/src/player.rs
-index edb74cccb..f77de3fed 100644
+index edb74cccb..edcc1ff8d 100644
 --- a/core/src/player.rs
 +++ b/core/src/player.rs
 @@ -43,6 +43,7 @@ use crate::frame_lifecycle::{FramePhase, run_all_phases_avm2};
@@ -16638,7 +16638,7 @@ index edb74cccb..f77de3fed 100644
  #[derive(Copy, Clone, Debug, Eq, PartialEq)]
  enum RunState {
      Playing,
-@@ -519,11 +807,168 @@ impl Player {
+@@ -519,11 +807,190 @@ impl Player {
          FloatDuration::from_millis(self.frame_time(1000.0))
      }
  
@@ -16699,6 +16699,28 @@ index edb74cccb..f77de3fed 100644
 +    /// like `_root.enemy2.hp <= 0` from the outside and see that the term is
 +    /// `undefined` rather than a number, which no amount of staring at the
 +    /// screen will tell you.
++    /// FlashNX: what a browser's `SetVariable(path, value)` does to an AS2
++    /// movie, from JavaScript of the page: set the variable `path` ("_root.x",
++    /// "/:x", "x") to the string `value`, as an ActionScript `set` from the
++    /// root clip would. Ruffle has no page to run it from; FlashNX answers the
++    /// `javascript:` URLs that ask for it (`navigate_to_url`). Returns false for
++    /// an AS3 movie, which has no AS2 variables.
++    pub fn set_avm1_variable(&mut self, path: &str, value: &str) -> bool {
++        self.mutate_with_update_context(|context| {
++            let Some(root) = context.stage.root_clip() else {
++                return false;
++            };
++            if root.object1().is_none() {
++                return false;
++            }
++            let mut activation =
++                Activation::from_nothing(context, ActivationIdentifier::root("[FlashNX SetVariable]"), root);
++            let path = crate::string::AvmString::new_utf8(activation.gc(), path);
++            let value = crate::string::AvmString::new_utf8(activation.gc(), value);
++            activation.set_variable(path, value.into()).is_ok()
++        })
++    }
++
 +    pub fn dump_root_vars(&mut self) {
 +        self.mutate_with_update_context(|context| {
 +            let mut activation =
@@ -16807,7 +16829,7 @@ index edb74cccb..f77de3fed 100644
          self.frame_accumulator += dt;
          let frame_duration = self.frame_duration();
  
-@@ -554,6 +999,10 @@ impl Player {
+@@ -554,6 +1021,10 @@ impl Player {
              }
          }
  
@@ -16818,7 +16840,7 @@ index edb74cccb..f77de3fed 100644
          // Now that we're done running code,
          // we can stop pretending that more time passed than actually did.
          // Note: update_timers(dt) doesn't need to see this either.
-@@ -577,6 +1026,10 @@ impl Player {
+@@ -577,6 +1048,10 @@ impl Player {
                  .audio_skew_time(context.audio, cur_frame_offset)
          });
          self.frame_accumulator += FloatDuration::from_secs(audio_skew);
@@ -16829,7 +16851,7 @@ index edb74cccb..f77de3fed 100644
  
          self.update_sockets();
          self.update_net_connections();
-@@ -2038,10 +2491,33 @@ impl Player {
+@@ -2038,10 +2513,33 @@ impl Player {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
  
          if invalidated {
@@ -16863,7 +16885,7 @@ index edb74cccb..f77de3fed 100644
          }
  
          let mut background_color = Color::WHITE;
-@@ -2058,7 +2534,7 @@ impl Player {
+@@ -2058,7 +2556,7 @@ impl Player {
                  library: &gc_root.library,
                  transform_stack: &mut this.transform_stack,
                  is_offscreen: false,
@@ -16872,7 +16894,7 @@ index edb74cccb..f77de3fed 100644
                  stage,
              };
  
-@@ -2296,7 +2772,7 @@ impl Player {
+@@ -2296,7 +2794,7 @@ impl Player {
                  external_interface,
                  start_time: this.start_time,
                  update_start: Instant::now(),
@@ -16881,7 +16903,7 @@ index edb74cccb..f77de3fed 100644
                  focus_tracker: stage.focus_tracker(),
                  times_get_time_called: 0,
                  time_offset: &mut this.time_offset,
-@@ -2355,6 +2831,98 @@ impl Player {
+@@ -2355,6 +2853,98 @@ impl Player {
          self.debug_ui.borrow_mut()
      }
  
@@ -16980,7 +17002,7 @@ index edb74cccb..f77de3fed 100644
      /// Update the current state of the player.
      ///
      /// The given function will be called with the current stage root, current
-@@ -2382,7 +2950,126 @@ impl Player {
+@@ -2382,7 +2972,126 @@ impl Player {
          self.update_mouse_state(EnumSet::empty(), false, &mut false);
  
          // GC
@@ -17108,7 +17130,7 @@ index edb74cccb..f77de3fed 100644
  
          rval
      }
-@@ -2956,6 +3643,9 @@ impl PlayerBuilder {
+@@ -2956,6 +3665,9 @@ impl PlayerBuilder {
      pub fn build(self) -> Arc<Mutex<Player>> {
          use crate::backend::*;
          use ruffle_video::null;
@@ -17118,7 +17140,7 @@ index edb74cccb..f77de3fed 100644
          let audio = self
              .audio
              .unwrap_or_else(|| Box::new(audio::NullAudioBackend::new()));
-@@ -3173,10 +3863,77 @@ pub struct DragObject<'gc> {
+@@ -3173,10 +3885,77 @@ pub struct DragObject<'gc> {
      pub constraint: Rectangle<Twips>,
  }
  

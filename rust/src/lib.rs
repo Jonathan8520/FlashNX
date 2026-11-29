@@ -3131,6 +3131,18 @@ fn render_frame_with_dt(dt: FloatDuration) {
         };
         player.call_internal_interface(&name, args);
     }
+    // The page's answers to the `javascript:` URLs that ask it to set a
+    // variable of the movie (#157), between two frames, as a browser's
+    // JavaScript does.
+    for (path, value) in backend::navigator::take_page_set_variables() {
+        let done = player.set_avm1_variable(&path, &value);
+        log_str(&std::format!(
+            "page: SetVariable('{}', \"{}\") {}\n",
+            path,
+            value,
+            if done { "set" } else { "not set (no AS2 root)" }
+        ));
+    }
     use std::sync::atomic::Ordering;
     #[cfg(feature = "instr")]
     {
