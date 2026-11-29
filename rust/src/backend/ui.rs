@@ -16,6 +16,10 @@
 //! `ruffle_keyboard_submit` as ordinary text events.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// See `SwitchUiBackend::clipboard_content`.
+static CLIPBOARD: Mutex<String> = Mutex::new(String::new());
 
 use ruffle_core::backend::ui::{
     DialogResultFuture, FileFilter, FontDefinition, FullscreenError, LanguageIdentifier,
@@ -117,12 +121,18 @@ impl UiBackend for SwitchUiBackend {
         self.inner.set_mouse_cursor(cursor)
     }
 
+    // A clipboard of our own, for Ctrl+C / Ctrl+X / Ctrl+V on a USB keyboard
+    // (issue #154) and for a game's own `System.setClipboard`: the console has
+    // none, and the null backend's dropped everything, so a paste pasted
+    // nothing. It lives as long as FlashNX does.
     fn clipboard_content(&mut self) -> String {
-        self.inner.clipboard_content()
+        CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default()
     }
 
     fn set_clipboard_content(&mut self, content: String) {
-        self.inner.set_clipboard_content(content)
+        if let Ok(mut c) = CLIPBOARD.lock() {
+            *c = content;
+        }
     }
 
     fn set_fullscreen(&mut self, is_full: bool) -> Result<(), FullscreenError> {
@@ -143,6 +153,13 @@ impl UiBackend for SwitchUiBackend {
     }
 
     fn open_virtual_keyboard(&self) {
+        // A player typing on a USB keyboard types into the field directly
+        // (issue #154); the console's keyboard on top of the game each time a
+        // field takes focus would only get in the way. A button bound to the
+        // keyboard action still opens it (`request_keyboard_manual`).
+        if crate::usb_keys::keyboard_used() {
+            return;
+        }
         request_keyboard_open();
     }
 

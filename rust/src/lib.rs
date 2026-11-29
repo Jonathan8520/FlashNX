@@ -924,6 +924,7 @@ mod sources;
 mod tags;
 mod translate;
 mod updater;
+mod usb_keys;
 
 use core::ffi::{c_char, c_int};
 use std::sync::{Arc, Mutex};

@@ -10,6 +10,7 @@
 
 #include "ruffle_bridge.h"
 #include "pad_read.h"
+#include "usb_input.h"
 
 extern "C" bool gl_context_init(NWindow* win);
 extern "C" void gl_context_shutdown(void);
@@ -1617,6 +1618,8 @@ static void worker_entry(void* arg) {
     hidInitializeTouchScreen();
     HidTouchScreenState touch_state = {0};
     bool touch_was_pressed = false;
+    // A USB keyboard and mouse (issue #154).
+    usb_input_init();
 
     // Tick clock — used by hold-to-repeat in the menu loops and by the
     // game-loop dt pacing later. Hoisted here so both phases share it.
@@ -1708,8 +1711,10 @@ static void worker_entry(void* arg) {
         // lone Joy-Con of either side. Its B still goes back, as `-` does.
         flashnx_pad_update(&pad, PAD_FLAG_MENU);
         u64 kDownLib = padGetButtonsDown(&pad);
-        const u64 kUpLib   = padGetButtonsUp(&pad);
+        u64 kUpLib   = padGetButtonsUp(&pad);
         u64 kHeldLib = padGetButtons(&pad);
+        // A USB keyboard's arrows, Enter and Escape (issue #154).
+        usb_menu_buttons(&kHeldLib, &kDownLib, &kUpLib);
         // One axis at a time for every list of the launcher (see nav_filter).
         nav_filter(lib_latch, &pad, &kHeldLib, &kDownLib);
         const u64 now_lib  = ruffle_tick_now();
@@ -1853,6 +1858,7 @@ static void worker_entry(void* arg) {
     // Centring is not a use of the pointer: it stays off the stage until the
     // player moves it (ruffle_init, lib.rs).
     ruffle_place_mouse((int)cursor_x, (int)cursor_y);
+    usb_game_begin();
     // After a Restart: the new Player draws the cursor in the middle, so it
     // goes back there. It used to keep its old position here, and the first
     // move made it jump back to where it was before the restart. The
@@ -1863,6 +1869,8 @@ static void worker_entry(void* arg) {
         ruffle_place_mouse((int)cursor_x, (int)cursor_y);
         g_aim_valid = false;
         g_tilt_anchor_valid = false;
+        // The new player holds nothing of the USB keyboard and mouse.
+        usb_game_begin();
     };
     touch_was_pressed = false;
     // Touch tap -> left click, held back until the movie has run a frame with
@@ -2039,9 +2047,14 @@ static void worker_entry(void* arg) {
         // editor shows them (issue #128).
         const bool menu_lone = menu_open && p1_single;
         auto menu_keys = [menu_lone](u64 m) { return menu_lone ? pad_lone_menu(m) : m; };
-        const u64 kDown = menu_keys(padGetButtonsDown(&pad));
-        const u64 kUp   = menu_keys(padGetButtonsUp(&pad));
-        const u64 kHeld = menu_keys(padGetButtons(&pad));
+        u64 kDown = menu_keys(padGetButtonsDown(&pad));
+        u64 kUp   = menu_keys(padGetButtonsUp(&pad));
+        u64 kHeld = menu_keys(padGetButtons(&pad));
+        // In the pause, a USB keyboard's arrows, Enter and Escape move, take
+        // and go back (issue #154). In the game its keys are the game's, read
+        // further down; while the pause closes, by nobody: a key pressed then
+        // reaches the game on its first frame back.
+        if (menu_open && !menu_closing) usb_menu_buttons(&kHeld, &kDown, &kUp);
         // Players 2 to 4 (issues #40, #128). Read every frame; only acted on
         // during gameplay (not in the pause menu / sub-screens).
         u64 kDownP[EXTRA_PLAYERS], kUpP[EXTRA_PLAYERS], kHeldP[EXTRA_PLAYERS];
@@ -2809,6 +2822,8 @@ static void worker_entry(void* arg) {
             for (const auto& b : BINDINGS) {
                 if (kHeld & b.mask) ruffle_handle_key(b.key, false);
             }
+            // And the USB keyboard's and mouse's (issue #154).
+            usb_game_release();
             // Same for the other players' held keys (issues #40, #128).
             for (int p = 0; p < EXTRA_PLAYERS; ++p) {
                 for (size_t i = 0; i < BINDINGS_COUNT; ++i) {
@@ -3016,6 +3031,9 @@ static void worker_entry(void* arg) {
             }
         }
 
+        // A USB keyboard (issue #154): every key is the game's, as it is.
+        usb_game_keyboard();
+
         // Right analog stick → cursor movement — UNLESS the user remapped the
         // right stick to a d-pad (g_right_stick_dpad), in which case its StickR*
         // key bindings already fired via the BINDINGS loop above and we leave the
@@ -3105,6 +3123,14 @@ static void worker_entry(void* arg) {
                     moved = true;
                 }
             }
+        }
+
+        // A USB mouse (issue #154) moves the same cursor, and clicks with its
+        // own buttons. The gyroscope carries on from where it left it.
+        if (usb_game_mouse(&cursor_x, &cursor_y, (float)GAME_VIEWPORT_W, (float)GAME_VIEWPORT_H)) {
+            moved = true;
+            g_aim_valid = false;
+            g_tilt_anchor_valid = false;
         }
 
         // Touch input — overrides stick position when active. We translate

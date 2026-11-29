@@ -6,6 +6,7 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 
 ### Added
 
+- **USB keyboard and mouse** (#154). Plugged into the dock, a USB keyboard is the game's keyboard, every key as on a PC, and types in the language set for USB keyboards in the console's System Settings (US, UK, French, German, Spanish, Italian and Portuguese boards; the others type as a US board). Once it has been used, a game's text field no longer opens the console's keyboard, and Ctrl+C, Ctrl+X and Ctrl+V work between a game's fields. A USB mouse moves the cursor, clicks with its three buttons and scrolls with its wheel. In the library and the pause menu, the arrows, Enter and Escape move, choose and go back. A key or a click shorter than a frame of a slow game still reaches it. The Switch takes no Bluetooth keyboard or mouse.
 - **Crazy Penguin Catapult keeps its progress.** Flashpoint's copy of the game never saved, so every launch started again at level 1. It now saves after each level won, Play picks up where you left off, and the map's reset button starts a new game. It also starts about 10 seconds sooner, since it no longer waits for its ad server, which is gone.
 
 ## v2.1.1 (2026-11-19)
