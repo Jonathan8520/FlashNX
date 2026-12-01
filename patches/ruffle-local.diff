@@ -8198,7 +8198,7 @@ index 16b2c8f84..703cff22e 100644
      rectangle: Rectangle<Twips>,
  ) -> Result<Value<'gc>, Error<'gc>> {
 diff --git a/core/src/avm2/globals/flash/display/graphics.rs b/core/src/avm2/globals/flash/display/graphics.rs
-index 95cc417d3..5592c2611 100644
+index 95cc417d3..73435acb5 100644
 --- a/core/src/avm2/globals/flash/display/graphics.rs
 +++ b/core/src/avm2/globals/flash/display/graphics.rs
 @@ -1121,6 +1121,13 @@ fn draw_triangles_internal<'gc>(
@@ -8215,7 +8215,7 @@ index 95cc417d3..5592c2611 100644
      // FIXME Triangles should be drawn using non-zero winding rule.
      //   When fixed, update output.expected.png of avm2/graphics_draw_triangles.
      avm2_stub_method!(
-@@ -1265,6 +1272,141 @@ fn draw_triangle_internal((a, b, c): Triangle, drawing: &mut Drawing, culling: T
+@@ -1265,6 +1272,173 @@ fn draw_triangle_internal((a, b, c): Triangle, drawing: &mut Drawing, culling: T
      drawing.draw_command(DrawCommand::LineTo(a));
  }
  
@@ -8262,7 +8262,7 @@ index 95cc417d3..5592c2611 100644
 +        None => None,
 +    };
 +
-+    let points: Vec<Point<Twips>> = coordinates
++    let mut points: Vec<Point<Twips>> = coordinates
 +        .chunks_exact(2)
 +        .map(|xy| Point::new(Twips::from_pixels(number(&xy[0])), Twips::from_pixels(number(&xy[1]))))
 +        .collect();
@@ -8311,42 +8311,27 @@ index 95cc417d3..5592c2611 100644
 +        triangles = kept;
 +    }
 +
-+    let texture_coords = texture_coords.filter(|_| crate::drawing::triangles_uvt());
++    let texture_coords = texture_coords
++        .filter(|_| crate::drawing::triangles_uvt())
++        .map(|coords| homogeneous_texture_coords(&mut points, &mut triangles, coords));
 +    drawing.draw_triangles(points, triangles, texture_coords);
 +    Ok(())
 +}
 +
-+/// uvtData as `(u * t, v * t, t)` a vertex, the form the GPU interpolates
-+/// for a perspective-correct texture: two numbers a vertex (t = 1) or three.
-+/// `None` for any other length. A value that is not finite counts as 0, as
-+/// Flash reads a NaN u (the review's `draw_triangles_uvt_bad_t`).
++/// uvtData as read, `(u, v, t)` a vertex in f32 (t = 1 for two numbers a
++/// vertex); `None` for any other length (Flash: #2004). NaN and infinities are
++/// kept: what they spoil is decided per triangle (`homogeneous_texture_coords`).
 +fn texture_coords_of(values: &[Value<'_>], num_vertices: usize) -> Option<Vec<[f32; 3]>> {
-+    fn finite(value: &Value<'_>) -> f64 {
-+        value.try_as_f64().filter(|n| n.is_finite()).unwrap_or(0.0)
-+    }
-+    fn f32_of(n: f64) -> f32 {
-+        let n = n as f32;
-+        if n.is_finite() { n } else { 0.0 }
++    fn number(value: &Value<'_>) -> f32 {
++        value.try_as_f64().unwrap_or(0.0) as f32
 +    }
 +    if values.len() == num_vertices * 2 {
-+        Some(
-+            values
-+                .chunks_exact(2)
-+                .map(|uv| [f32_of(finite(&uv[0])), f32_of(finite(&uv[1])), 1.0])
-+                .collect(),
-+        )
++        Some(values.chunks_exact(2).map(|uv| [number(&uv[0]), number(&uv[1]), 1.0]).collect())
 +    } else if values.len() == num_vertices * 3 {
 +        Some(
 +            values
 +                .chunks_exact(3)
-+                .map(|uvt| {
-+                    let t = f32_of(finite(&uvt[2])) as f64;
-+                    [
-+                        f32_of(finite(&uvt[0]) * t),
-+                        f32_of(finite(&uvt[1]) * t),
-+                        t as f32,
-+                    ]
-+                })
++                .map(|uvt| [number(&uvt[0]), number(&uvt[1]), number(&uvt[2])])
 +                .collect(),
 +        )
 +    } else {
@@ -8354,9 +8339,121 @@ index 95cc417d3..5592c2611 100644
 +    }
 +}
 +
++/// `(u, v, t)` -> `(u * t, v * t, t)`, the form the GPU interpolates for a
++/// perspective-correct texture. A product out of f32 range counts as 0.
++fn homogeneous([u, v, t]: [f32; 3]) -> [f32; 3] {
++    let finite = |n: f32| if n.is_finite() { n } else { 0.0 };
++    [finite(u * t), finite(v * t), t]
++}
++
++/// The texture coordinates `Drawing::draw_triangles` takes, from those read.
++/// With every value finite, one a vertex. Otherwise Flash Player 32 spoils the
++/// whole triangle a bad value is in (`draw_triangles_uvt_bad_t`): a t that is
++/// NaN or infinite paints it with texel (0, 0), a u (or v) that is not finite
++/// is 0 on all three corners. Those triangles then get corners of their own,
++/// added after the vertices (which stay, for the bounds), and the indices are
++/// rewritten to them.
++fn homogeneous_texture_coords(
++    points: &mut Vec<Point<Twips>>,
++    triangles: &mut Vec<u32>,
++    coords: Vec<[f32; 3]>,
++) -> Vec<[f32; 3]> {
++    if coords.iter().flatten().all(|n| n.is_finite()) {
++        return coords.into_iter().map(homogeneous).collect();
++    }
++    let mut out: Vec<[f32; 3]> = coords
++        .iter()
++        .map(|&c| if c.iter().all(|n| n.is_finite()) { homogeneous(c) } else { [0.0, 0.0, 1.0] })
++        .collect();
++    for triangle in triangles.chunks_exact_mut(3) {
++        let corners = [coords[triangle[0] as usize], coords[triangle[1] as usize], coords[triangle[2] as usize]];
++        let bad = |k: usize| corners.iter().any(|c| !c[k].is_finite());
++        if !(bad(0) || bad(1) || bad(2)) {
++            continue;
++        }
++        let (bad_u, bad_v, bad_t) = (bad(0), bad(1), bad(2));
++        for (index, [u, v, t]) in triangle.iter_mut().zip(corners) {
++            let corner = if bad_t {
++                [0.0, 0.0, 1.0]
++            } else {
++                [if bad_u { 0.0 } else { u }, if bad_v { 0.0 } else { v }, t]
++            };
++            points.push(points[*index as usize]);
++            out.push(homogeneous(corner));
++            *index = (points.len() - 1) as u32;
++        }
++    }
++    out
++}
++
  /// Implements `Graphics.drawGraphicsData`
  pub fn draw_graphics_data<'gc>(
      activation: &mut Activation<'_, 'gc>,
+@@ -1794,3 +1968,64 @@ fn handle_bitmap_fill<'gc>(
+ 
+     Ok(style)
+ }
++
++/// FlashNX (#158): uvtData read as Flash Player 32 reads it.
++#[cfg(test)]
++mod flashnx_uvt_tests {
++    use super::{homogeneous_texture_coords, texture_coords_of};
++    use crate::avm2::Value;
++    use swf::{Point, Twips};
++
++    fn square() -> Vec<Point<Twips>> {
++        [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)]
++            .iter()
++            .map(|&(x, y)| Point::from_pixels(x, y))
++            .collect()
++    }
++
++    #[test]
++    fn uv_and_uvt_lengths() {
++        let n = |x: f64| Value::Number(x);
++        let uv = [n(0.0), n(0.25), n(1.0), n(0.75)];
++        assert_eq!(texture_coords_of(&uv, 2), Some(vec![[0.0, 0.25, 1.0], [1.0, 0.75, 1.0]]));
++        let uvt = [n(0.5), n(0.25), n(0.5), n(1.0), n(0.75), n(0.25)];
++        assert_eq!(texture_coords_of(&uvt, 2), Some(vec![[0.5, 0.25, 0.5], [1.0, 0.75, 0.25]]));
++        assert_eq!(texture_coords_of(&uvt[..5], 2), None);
++    }
++
++    #[test]
++    fn finite_coordinates_become_homogeneous_in_place() {
++        let mut points = square();
++        let mut triangles = vec![0, 1, 2, 1, 3, 2];
++        let coords = vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.5], [0.0, 1.0, 0.25], [1.0, 1.0, 2.0]];
++        let out = homogeneous_texture_coords(&mut points, &mut triangles, coords);
++        assert_eq!(out, vec![[0.0, 0.0, 1.0], [0.5, 0.0, 0.5], [0.0, 0.25, 0.25], [2.0, 2.0, 2.0]]);
++        assert_eq!(points.len(), 4);
++        assert_eq!(triangles, [0, 1, 2, 1, 3, 2]);
++    }
++
++    #[test]
++    fn a_bad_value_spoils_its_whole_triangle_only() {
++        // Vertex 0 has a NaN t: the first triangle is painted with texel
++        // (0, 0); vertex 3 has an infinite u: the second triangle has u = 0.
++        let mut points = square();
++        let mut triangles = vec![0, 1, 2, 4, 5, 6];
++        points.extend(square()[1..].iter().copied());
++        let coords = vec![
++            [0.0, 0.0, f32::NAN],
++            [1.0, 0.0, 1.0],
++            [0.0, 1.0, 1.0],
++            [1.0, 1.0, 1.0],
++            [1.0, 0.5, 1.0],
++            [f32::INFINITY, 1.0, 1.0],
++            [0.5, 1.0, 1.0],
++        ];
++        let out = homogeneous_texture_coords(&mut points, &mut triangles, coords);
++        // The original vertices stay, for the bounds.
++        assert_eq!(points.len(), 7 + 6);
++        assert_eq!(triangles, [7, 8, 9, 10, 11, 12]);
++        assert_eq!(&out[7..10], &[[0.0, 0.0, 1.0]; 3]);
++        assert_eq!(&out[10..13], &[[0.0, 0.5, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 1.0]]);
++        assert!(out.iter().flatten().all(|n| n.is_finite()));
++    }
++}
 diff --git a/core/src/avm2/globals/flash/display/loader.rs b/core/src/avm2/globals/flash/display/loader.rs
 index 20ed31f55..4f5ece21d 100644
 --- a/core/src/avm2/globals/flash/display/loader.rs

@@ -1260,8 +1260,10 @@ smeared white. The structure is that of ruffle#24254 (open, last updated
   odd number of coordinates, for `uvtData` that is not two or three numbers a
   vertex (checked even with no index), and for indices that are not whole
   triples. Indices stop at the first triple out of range, as upstream.
-  `uvtData` becomes `(u * t, v * t, t)` a vertex; a value that is not finite
-  counts as 0, as Flash reads a NaN u.
+  `uvtData` becomes `(u * t, v * t, t)` a vertex. A value that is not finite
+  spoils its whole triangle, as in Flash: a NaN or infinite t paints it with
+  texel (0, 0), a u or v that is not finite is 0 on its three corners (such
+  triangles get corners of their own, `homogeneous_texture_coords`).
 - `Drawing::draw_triangles` keeps them as `DrawingPath::Triangles` (vertices,
   indices, texture coordinates). The bounds take in every vertex, used or not,
   even with nothing drawn; the current line strokes the edges of every
@@ -1280,11 +1282,22 @@ smeared white. The structure is that of ruffle#24254 (open, last updated
   divides by t per pixel (perspective), then puts u = 0 and u = 1 on the
   centres of the first and last texel, as Flash Player 32 does.
 - Left out of the probes: the cases where Flash draws an open path twice
-  around a `drawTriangles` call, the odd pictures of a NaN or tiny t, and
-  culling in screen space (upstream culls in the shape's own space too).
+  around a `drawTriangles` call, a bitmap path drawn around uv triangles in
+  the same fill (Flash paints it black), a gradient with no matrix (Flash
+  scales it for triangles, upstream does not), and culling in screen space
+  (upstream culls in the shape's own space too).
 - `graphics_draw_triangles` (Ruffle's image test, a known failure upstream)
   compares with Flash Player's picture and passes: 996 outliers, all
   antialiasing, under the 1 100 allowed.
+- The probes, run on the console against Flash Player's pictures: the uv and
+  uvt mapping (`draw_triangles_uvt_bitmap`) matches cell for cell, texel
+  centres, repeat, clamp, smoothing and perspective included; the order of
+  drawing, the fills, the strokes and the bad t match but for the cases
+  above. Two differences are FlashNX's own, not this change's: a translucent
+  `BitmapData` in a bitmap fill comes out too dark (the atlas holds Ruffle's
+  premultiplied pixels and the shader reads them straight), and overlapping
+  translucent strokes of one line style are blended twice where Flash blends
+  them once (upstream does the same).
 
 On the console, Police Car Drift's car and scenery are textured in a race.
 Render 13.6 -> 5.9 ms with the triangles out of Lyon (2026-11-29); the
