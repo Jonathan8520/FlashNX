@@ -33,17 +33,21 @@ pub(crate) enum SetSection {
     Language,
     Profile,
     Help,
+    /// Quoi de neuf: the notes of each version, shown in the pane from the
+    /// column, read by going in (`Screen::WhatsNew`).
+    News,
     About,
     Quit,
 }
 
 impl SetSection {
-    const ALL: [SetSection; 7] = [
+    const ALL: [SetSection; 8] = [
         SetSection::Library,
         SetSection::Defaults,
         SetSection::Language,
         SetSection::Profile,
         SetSection::Help,
+        SetSection::News,
         SetSection::About,
         SetSection::Quit,
     ];
@@ -64,7 +68,7 @@ impl SetSection {
             SetSection::Profile => PROFILE_ROWS,
             SetSection::Help => HELP_ROWS,
             SetSection::About => ABOUT_ROWS,
-            SetSection::Language | SetSection::Quit => &[],
+            SetSection::Language | SetSection::Quit | SetSection::News => &[],
         }
     }
 
@@ -151,6 +155,13 @@ fn column_input(s: &mut State, button: &str, section: SetSection) {
             s.screen = Screen::Settings { section: next, in_pane: false, row: 0 };
         }
         "A" if section == SetSection::Quit => s.screen = Screen::Quit,
+        "A" | "Right" | "StickLRight" if section == SetSection::News => {
+            // On a press, as into any pane.
+            if button != "A" && !nav_may_wrap() {
+                return;
+            }
+            open_news(s, 0);
+        }
         "A" | "Right" | "StickLRight" if section.pane_len() > 0 => {
             if button != "A" {
                 // On a press: a Right held from somewhere else must not walk in.
@@ -326,6 +337,93 @@ fn row_a(s: &mut State, section: SetSection, key: &str) {
     }
 }
 
+/// Lines of Quoi de neuf's box: the notes are written to fit, and a longer
+/// one (a translation that runs long) is read on with ZL / ZR.
+const NEWS_BOX_LINES: usize = 4;
+
+/// How far the box of the change with the cursor can be read on (its lines
+/// beyond the box), as the page last drew it: the handler pages within it.
+static NEWS_MORE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The column on Quoi de neuf: where its list goes back to.
+fn news_column() -> Screen {
+    Screen::Settings { section: SetSection::News, in_pane: false, row: 0 }
+}
+
+/// Into Quoi de neuf's list, on note `selection`: the notes are seen, the
+/// dots go.
+fn open_news(s: &mut State, selection: usize) {
+    crate::whats_new::mark_seen();
+    crate::sfx::choose(crate::sfx::Sfx::Decide);
+    s.screen = Screen::WhatsNew { selection, line: 0 };
+}
+
+/// Quoi de neuf, in its list: Up and Down from note to note (round at the
+/// ends, the list being whole), L and R to the first note of the newer or
+/// older version (L on a version's first note goes to the version before),
+/// ZL and ZR a box back or on in a note longer than its box, B or Left back
+/// to the column.
+pub(crate) fn handle_whats_new_input(s: &mut State, button: &str, selection: usize, line: usize) {
+    let starts = news_starts();
+    let total = news_len();
+    if matches!(button, "B" | "Minus") || (matches!(button, "Left" | "StickLLeft") && nav_may_wrap()) {
+        crate::sfx::choose(crate::sfx::Sfx::Back);
+        s.screen = news_column();
+        return;
+    }
+    if total == 0 {
+        return;
+    }
+    let sel = match button {
+        "Up" | "StickLUp" => list_step_wrap(selection, -1, total),
+        "Down" | "StickLDown" => list_step_wrap(selection, 1, total),
+        "ZL" | "ZR" => {
+            // One line of the last box stays in view, to read on from.
+            let step = NEWS_BOX_LINES - 1;
+            let most = NEWS_MORE.load(core::sync::atomic::Ordering::Relaxed);
+            let line = line.min(most);
+            let to = if button == "ZR" { (line + step).min(most) } else { line.saturating_sub(step) };
+            if to == line {
+                crate::sfx::choose(crate::sfx::Sfx::Error);
+            }
+            s.screen = Screen::WhatsNew { selection, line: to };
+            return;
+        }
+        "L" => {
+            let here = starts.iter().rposition(|&st| st <= selection).unwrap_or(0);
+            if starts[here] < selection || here == 0 {
+                starts[here]
+            } else {
+                starts[here - 1]
+            }
+        }
+        "R" => match starts.iter().find(|&&st| st > selection) {
+            Some(&st) => st,
+            None => selection,
+        },
+        _ => return,
+    };
+    s.screen = Screen::WhatsNew { selection: sel, line: 0 };
+}
+
+/// How many changes the notes hold, all versions together.
+pub(crate) fn news_len() -> usize {
+    crate::whats_new::releases().iter().map(|r| r.notes.len()).sum()
+}
+
+/// Where each version starts in the flat list of changes.
+fn news_starts() -> std::vec::Vec<usize> {
+    let mut at = 0;
+    crate::whats_new::releases()
+        .iter()
+        .map(|r| {
+            let st = at;
+            at += r.notes.len();
+            st
+        })
+        .collect()
+}
+
 /// The languages: Left on the first column goes back to the section column,
 /// Right stops at the end of a row, A applies (the home layouts work the same
 /// way, `view_cards_input`). Applied on the move, a sweep of the cursor would
@@ -498,6 +596,12 @@ pub(crate) fn touch_select(s: &mut State, section: SetSection, in_pane: bool, ro
         return false;
     }
     let mut cell = idx - column;
+    if section == SetSection::News {
+        if cell < news_len() {
+            open_news(s, cell);
+        }
+        return false;
+    }
     if section == SetSection::Library {
         if cell < LIBRARY_CARDS {
             let v = cell as u8;
@@ -817,6 +921,7 @@ pub(crate) fn subpage_tap(s: &mut State, k: usize) {
     let back = match s.screen {
         Screen::GamesDirPicker { .. } => settings_at(SetSection::Library, "DOSSIER"),
         Screen::BugPicker { .. } => settings_at(SetSection::Help, "BUG"),
+        Screen::WhatsNew { .. } => news_column(),
         _ => return,
     };
     let target = match k.checked_sub(1) {
@@ -897,6 +1002,8 @@ enum Body {
     Folders { selection: usize, scroll: usize },
     /// The games a bug report can be about (Aide et retours).
     Games { selection: usize, scroll: usize },
+    /// Quoi de neuf's list, the cursor in it.
+    News { selection: usize, line: usize },
 }
 
 /// Glide key of the cursor in `section`'s pane: the same key across the
@@ -929,6 +1036,7 @@ pub(crate) fn draw_settings(
         Screen::BugPicker { selection, scroll_offset } => {
             (SetSection::Help, false, Body::Games { selection, scroll: scroll_offset })
         }
+        Screen::WhatsNew { selection, line } => (SetSection::News, false, Body::News { selection, line }),
         Screen::SettingsKeymapEditor => (
             SetSection::Defaults,
             false,
@@ -958,6 +1066,7 @@ pub(crate) fn draw_settings(
         (Icon::Globe, u.row_language),
         (Icon::User, u.sec_profile),
         (Icon::Bug, u.sec_help),
+        (Icon::Sparkles, u.row_whats_new),
         (Icon::Info, u.sec_about),
         (Icon::Power, u.row_quit),
     ];
@@ -965,10 +1074,14 @@ pub(crate) fn draw_settings(
     if crate::updater::badge() {
         backend.settings_nav_dot(SetSection::About.index());
     }
+    if crate::whats_new::unseen() {
+        backend.settings_nav_dot(SetSection::News.index());
+    }
     let pane_key = match body {
         Body::Section { .. } => section.index() as u32,
         Body::Folders { .. } => 0x100,
         Body::Games { .. } => 0x101,
+        Body::News { .. } => SetSection::News.index() as u32,
     };
     let saved = backend.settings_pane_begin(pane_key);
     let mut hints: std::vec::Vec<HintItem<'static>> = std::vec::Vec::new();
@@ -977,6 +1090,8 @@ pub(crate) fn draw_settings(
     let mut font_cold = false;
     // The rows a page opened in the pane published for its list.
     let mut list_rows = 0;
+    // The rows of Quoi de neuf's list, which it does not publish itself.
+    let mut news_cells: std::vec::Vec<(f32, f32, f32, f32)> = std::vec::Vec::new();
     match body {
         Body::Section { in_pane, row } => {
             let focus = if in_pane { Some(row) } else { None };
@@ -993,6 +1108,10 @@ pub(crate) fn draw_settings(
                 }
                 SetSection::Profile => profile_pane(backend, focus, &mut cells, &mut hints),
                 SetSection::Help => help_pane(backend, focus, game_count, &mut cells, &mut hints),
+                SetSection::News => {
+                    let rows = news_page(backend, None, 0, &mut hints);
+                    cells.extend(rows);
+                }
                 SetSection::About => about_pane(backend, logo, focus, &mut cells, &mut hints),
                 SetSection::Quit => quit_pane(backend),
             }
@@ -1001,6 +1120,7 @@ pub(crate) fn draw_settings(
             list_rows = folders_page(backend, folder, selection, scroll, &mut hints);
         }
         Body::Games { selection, scroll } => list_rows = games_page(backend, selection, scroll, &mut hints),
+        Body::News { selection, line } => news_cells = news_page(backend, Some(selection), line, &mut hints),
     }
     backend.settings_pane_end(saved);
     // The focus between the column and the pane, or between two parts of the
@@ -1031,6 +1151,14 @@ pub(crate) fn draw_settings(
                 let mut tail = std::vec![backend.settings_crumb_cell(crumb)];
                 tail.extend(cells);
                 backend.settings_publish_tail(list_rows, tail);
+            }
+            // Its rows, then the column: no crumb, the list is the
+            // section's own pane (`subpage_tap` is given the column's cells
+            // one on, past where a crumb would be).
+            Body::News { .. } => {
+                let mut all = news_cells;
+                all.extend(cells);
+                backend.settings_publish(all, std::vec::Vec::new());
             }
         }
     }
@@ -1572,6 +1700,76 @@ fn about_pane(
         Row::new(Icon::Image, u.about_fp_logo).image(fp_logo).value("Flashpoint Archive (CC BY 4.0)"),
     ];
     b.settings_block(y + 14.0, &rows, None, glide);
+}
+
+/// Quoi de neuf: a group per version, the newest first, a row per note under
+/// the icon of its kind, and in the box under the rows the note with the
+/// cursor (`focus`), or what the section is while the cursor is in the
+/// column. Returns the rows' touch cells.
+fn news_page(
+    b: &mut SwitchRenderBackend,
+    focus: Option<usize>,
+    line: usize,
+    hints: &mut std::vec::Vec<HintItem<'static>>,
+) -> std::vec::Vec<(f32, f32, f32, f32)> {
+    use crate::whats_new::Kind;
+    let u = crate::loc_ui::ui();
+    let top = b.settings_title(u.row_whats_new, None);
+    let selection = focus.unwrap_or(usize::MAX);
+    let releases = crate::whats_new::releases();
+    let mut rows: std::vec::Vec<Row> = std::vec::Vec::new();
+    let mut titles: std::vec::Vec<(usize, std::string::String)> = std::vec::Vec::new();
+    let mut help = std::string::String::new();
+    for rel in releases {
+        let title = if rel.is_next() {
+            u.wn_next.to_string()
+        } else {
+            let date = crate::backend::render::imp_release(rel.date);
+            if date.is_empty() {
+                std::format!("v{}", rel.version)
+            } else {
+                std::format!("v{}  \u{00B7}  {}", rel.version, date)
+            }
+        };
+        titles.push((rows.len(), title));
+        for n in rel.notes {
+            let (icon, kind) = match n.kind {
+                Kind::Added => (Icon::Plus, u.wn_added),
+                Kind::Changed => (Icon::Refresh, u.wn_changed),
+                Kind::Fixed => (Icon::CircleCheck, u.wn_fixed),
+                Kind::Faster => (Icon::Gauge, u.wn_perf),
+            };
+            if rows.len() == selection {
+                help = std::format!("{}  \u{00B7}  {}", kind, n.text());
+            }
+            rows.push(Row::new(icon, n.title()));
+        }
+    }
+    let sections: std::vec::Vec<(usize, &str)> = titles.iter().map(|(at, t)| (*at, t.as_str())).collect();
+    if focus.is_none() {
+        help = u.help_whats_new.to_string();
+    }
+    // Rows a little lower than the settings', and under them a box of four
+    // lines whatever the note takes: the rows keep their room and the box its
+    // size from note to note.
+    let at = match focus {
+        Some(f) => f.min(rows.len().saturating_sub(1)),
+        None => usize::MAX,
+    };
+    let (cells, _) = b.settings_rows_with(top + 4.0, &rows, &sections, at, 0x5E30_0000, "", 42.0, NEWS_BOX_LINES);
+    let total = b.settings_long_help(&help, NEWS_BOX_LINES, line);
+    let more = total.saturating_sub(NEWS_BOX_LINES);
+    NEWS_MORE.store(more, core::sync::atomic::Ordering::Relaxed);
+    if focus.is_none() {
+        // The column's hints are the tab's own (`column_hints`).
+        return cells;
+    }
+    *hints = std::vec![(&[Btn::L, Btn::R][..], u.wn_version)];
+    if more > 0 {
+        hints.push((&[Btn::ZL, Btn::ZR][..], u.wn_more));
+    }
+    hints.push((&[Btn::B][..], u.back));
+    cells
 }
 
 /// Quitter: what it does, beside the entry that does it.

@@ -1,0 +1,929 @@
+//! Réglages > Quoi de neuf: what each version changed, written for
+//! the player in the nine languages of the interface. Short on purpose: a
+//! title and a sentence or two per change, only what a player sees. The whole
+//! story stays in CHANGELOG.md, in English.
+//!
+//! At each release, its block goes on top of `RELEASES` (version, date, the
+//! notes in the nine languages). A block for a version newer than the app
+//! running it shows as "Prochaine version": that is how a dev build reads the
+//! notes of the release it prepares.
+//!
+//! The first time the app runs a version, the Réglages tab and its Quoi de
+//! neuf section carry a gold dot until the notes are opened (`unseen`,
+//! `mark_seen`).
+
+use std::sync::Mutex;
+
+/// Where the version whose notes were last opened is kept.
+const SEEN_FILE: &str = "sdmc:/switch/FlashNX/whatsnew.seen";
+
+/// What kind of change a note is: its icon and its word in the box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Added,
+    Changed,
+    Fixed,
+    Faster,
+}
+
+/// One change, in the order of the interface's languages: EN, FR, ES, RU,
+/// DE, IT, PT, ZH, TR.
+pub(crate) struct Note {
+    pub kind: Kind,
+    titles: [&'static str; 9],
+    texts: [&'static str; 9],
+}
+
+impl Note {
+    pub(crate) fn title(&self) -> &'static str {
+        self.titles[lang()]
+    }
+    pub(crate) fn text(&self) -> &'static str {
+        self.texts[lang()]
+    }
+}
+
+pub(crate) struct Release {
+    pub version: &'static str,
+    /// "2026-11-19", or "" while it is not out.
+    pub date: &'static str,
+    pub notes: &'static [Note],
+}
+
+impl Release {
+    /// A version newer than this app: the release being prepared.
+    pub(crate) fn is_next(&self) -> bool {
+        numbers(self.version) > numbers(crate::bugreport::APP_VERSION)
+    }
+}
+
+fn numbers(v: &str) -> (u32, u32, u32) {
+    let mut it = v.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+fn lang() -> usize {
+    use crate::loc::Lang;
+    match crate::loc::current() {
+        Lang::En => 0,
+        Lang::Fr => 1,
+        Lang::Es => 2,
+        Lang::Ru => 3,
+        Lang::De => 4,
+        Lang::It => 5,
+        Lang::Pt => 6,
+        Lang::Zh => 7,
+        Lang::Tr => 8,
+    }
+}
+
+/// Every version with notes, the newest first.
+pub(crate) fn releases() -> &'static [Release] {
+    RELEASES
+}
+
+static RELEASES: &[Release] = &[
+    Release {
+        version: "2.1.2",
+        date: "",
+        notes: &[
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "USB keyboard and mouse",
+                    "Clavier et souris USB",
+                    "Teclado y ratón USB",
+                    "USB-клавиатура и мышь",
+                    "USB-Tastatur und -Maus",
+                    "Tastiera e mouse USB",
+                    "Teclado e mouse USB",
+                    "USB 键盘和鼠标",
+                    "USB klavye ve fare",
+                ],
+                texts: [
+                    "Plugged into the dock, a USB keyboard types in games, in the keyboard language set on the console, and a USB mouse points, clicks and scrolls. Both also work in the menus.",
+                    "Branché sur le dock, un clavier USB tape dans les jeux, dans la langue de clavier réglée sur la console, et une souris USB pointe, clique et fait défiler. Les deux marchent aussi dans les menus.",
+                    "Conectado al dock, un teclado USB escribe en los juegos, con el idioma de teclado ajustado en la consola, y un ratón USB apunta, hace clic y desplaza. Ambos funcionan también en los menús.",
+                    "Подключённая к доку USB-клавиатура печатает в играх на языке клавиатуры, выбранном в консоли, а USB-мышь наводит, нажимает и прокручивает. Обе работают и в меню.",
+                    "Am Dock angeschlossen tippt eine USB-Tastatur in Spielen, im an der Konsole eingestellten Tastaturlayout, und eine USB-Maus zeigt, klickt und scrollt. Beide funktionieren auch in den Menüs.",
+                    "Collegata al dock, una tastiera USB scrive nei giochi, nella lingua di tastiera impostata sulla console, e un mouse USB punta, clicca e scorre. Entrambi funzionano anche nei menu.",
+                    "Ligado ao dock, um teclado USB digita nos jogos, no idioma de teclado definido no console, e um mouse USB aponta, clica e rola. Os dois também funcionam nos menus.",
+                    "接在底座上的 USB 键盘可以在游戏中打字，使用主机设置的键盘语言；USB 鼠标可以指向、点击和滚动。两者在菜单中也能使用。",
+                    "Dock'a takılan USB klavye, konsolda ayarlı klavye dilinde oyunlara yazar; USB fare ise işaret eder, tıklar ve kaydırır. İkisi menülerde de çalışır.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "Erase a game's save",
+                    "Effacer la sauvegarde d'un jeu",
+                    "Borrar la partida de un juego",
+                    "Удаление сохранения игры",
+                    "Spielstand eines Spiels löschen",
+                    "Cancellare il salvataggio di un gioco",
+                    "Apagar o save de um jogo",
+                    "删除游戏存档",
+                    "Bir oyunun kaydını silme",
+                ],
+                texts: [
+                    "In a game's options, just above Delete game. The game, its controls and its cover stay.",
+                    "Dans les options d'un jeu, juste au-dessus de Supprimer le jeu. Le jeu, ses touches et sa jaquette restent.",
+                    "En las opciones de un juego, justo encima de Borrar juego. El juego, sus controles y su portada se quedan.",
+                    "В параметрах игры, прямо над пунктом «Удалить игру». Сама игра, её управление и обложка остаются.",
+                    "In den Optionen eines Spiels, direkt über Spiel löschen. Das Spiel, seine Steuerung und sein Cover bleiben.",
+                    "Nelle opzioni di un gioco, subito sopra Elimina gioco. Il gioco, i suoi comandi e la sua copertina restano.",
+                    "Nas opções de um jogo, logo acima de Excluir jogo. O jogo, seus controles e sua capa continuam.",
+                    "在游戏选项中，“删除游戏”的正上方。游戏本身、按键设置和封面都会保留。",
+                    "Oyunun seçeneklerinde, Oyunu sil'in hemen üstünde. Oyun, kontrolleri ve kapağı kalır.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "What's new",
+                    "Quoi de neuf",
+                    "Novedades",
+                    "Что нового",
+                    "Neuigkeiten",
+                    "Novità",
+                    "Novidades",
+                    "更新内容",
+                    "Yenilikler",
+                ],
+                texts: [
+                    "This section of Settings. After an update, a gold dot on Settings and here marks the new version until you open it.",
+                    "Cette section des Réglages. Après une mise à jour, un point doré sur Réglages et ici signale la nouvelle version jusqu'à ce que tu l'ouvres.",
+                    "Esta sección de Ajustes. Tras una actualización, un punto dorado en Ajustes y aquí señala la versión nueva hasta que la abras.",
+                    "Этот раздел настроек. После обновления золотая точка на вкладке «Настройки» и здесь отмечает новую версию, пока вы её не откроете.",
+                    "Dieser Bereich der Einstellungen. Nach einem Update zeigt ein goldener Punkt an Einstellungen und hier die neue Version an, bis du sie öffnest.",
+                    "Questa sezione delle Impostazioni. Dopo un aggiornamento, un punto dorato su Impostazioni e qui segnala la nuova versione finché non la apri.",
+                    "Esta seção dos Ajustes. Depois de uma atualização, um ponto dourado em Ajustes e aqui marca a versão nova até você abri-la.",
+                    "就是设置中的这一栏。更新后，“设置”和这里会出现金色圆点，打开后消失。",
+                    "Ayarlar'daki bu bölüm. Bir güncellemeden sonra yeni sürüm, sen açana kadar Ayarlar'da ve burada altın renkli bir noktayla işaretlenir.",
+                ],
+            },
+            Note {
+                kind: Kind::Changed,
+                titles: [
+                    "Every Flashpoint result",
+                    "Tous les résultats Flashpoint",
+                    "Todos los resultados de Flashpoint",
+                    "Все результаты Flashpoint",
+                    "Alle Flashpoint-Ergebnisse",
+                    "Tutti i risultati di Flashpoint",
+                    "Todos os resultados do Flashpoint",
+                    "完整的 Flashpoint 搜索结果",
+                    "Tüm Flashpoint sonuçları",
+                ],
+                texts: [
+                    "A search no longer stops at 60 games: the rest loads as you scroll down, with a counter and a bar at the top.",
+                    "Une recherche ne s'arrête plus à 60 jeux\u{a0}: la suite se charge quand tu descends, avec un compteur et une barre en haut.",
+                    "Una búsqueda ya no se detiene en 60 juegos: el resto se carga al bajar, con un contador y una barra arriba.",
+                    "Поиск больше не останавливается на 60 играх: остальные загружаются при прокрутке вниз, со счётчиком и полосой вверху.",
+                    "Eine Suche hört nicht mehr bei 60 Spielen auf: Der Rest lädt beim Herunterscrollen, mit Zähler und Balken oben.",
+                    "Una ricerca non si ferma più a 60 giochi: il resto si carica scorrendo in basso, con un contatore e una barra in alto.",
+                    "Uma busca não para mais em 60 jogos: o resto carrega conforme você desce, com um contador e uma barra no topo.",
+                    "搜索不再只显示 60 个游戏：向下滚动时会继续加载，顶部有计数和进度条。",
+                    "Bir arama artık 60 oyunda durmuyor: aşağı kaydırdıkça gerisi yüklenir, üstte bir sayaç ve çubuk görünür.",
+                ],
+            },
+            Note {
+                kind: Kind::Changed,
+                titles: [
+                    "Search by website",
+                    "Recherche par site",
+                    "Búsqueda por sitio web",
+                    "Поиск по сайту",
+                    "Suche nach Website",
+                    "Ricerca per sito",
+                    "Busca por site",
+                    "按网站搜索",
+                    "Siteye göre arama",
+                ],
+                texts: [
+                    "One word such as coolmath or armorgames also finds the games Flashpoint took from that site.",
+                    "Un mot comme coolmath ou armorgames trouve aussi les jeux que Flashpoint a pris sur ce site.",
+                    "Una palabra como coolmath o armorgames también encuentra los juegos que Flashpoint tomó de ese sitio.",
+                    "Одно слово, например coolmath или armorgames, находит и игры, которые Flashpoint взял с этого сайта.",
+                    "Ein Wort wie coolmath oder armorgames findet auch die Spiele, die Flashpoint von dieser Seite übernommen hat.",
+                    "Una parola come coolmath o armorgames trova anche i giochi che Flashpoint ha preso da quel sito.",
+                    "Uma palavra como coolmath ou armorgames também encontra os jogos que o Flashpoint pegou desse site.",
+                    "输入 coolmath 或 armorgames 这样的单词，也能找到 Flashpoint 从该网站收录的游戏。",
+                    "coolmath veya armorgames gibi tek bir kelime, Flashpoint'in o siteden aldığı oyunları da bulur.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Crazy Penguin Catapult keeps its progress",
+                    "Crazy Penguin Catapult garde sa progression",
+                    "Crazy Penguin Catapult guarda tu progreso",
+                    "Crazy Penguin Catapult сохраняет прогресс",
+                    "Crazy Penguin Catapult behält den Fortschritt",
+                    "Crazy Penguin Catapult conserva i progressi",
+                    "Crazy Penguin Catapult guarda o progresso",
+                    "Crazy Penguin Catapult 会保存进度",
+                    "Crazy Penguin Catapult ilerlemeyi saklıyor",
+                ],
+                texts: [
+                    "It saves after each level won, and starts about 10 seconds sooner.",
+                    "Il sauvegarde après chaque niveau gagné et démarre environ 10 secondes plus tôt.",
+                    "Guarda tras cada nivel ganado y arranca unos 10 segundos antes.",
+                    "Игра сохраняется после каждого пройденного уровня и запускается примерно на 10 секунд быстрее.",
+                    "Es speichert nach jedem gewonnenen Level und startet etwa 10 Sekunden schneller.",
+                    "Salva dopo ogni livello vinto e parte circa 10 secondi prima.",
+                    "Ele salva após cada fase vencida e abre cerca de 10 segundos mais rápido.",
+                    "每赢一关都会存档，启动也快了约 10 秒。",
+                    "Kazanılan her bölümden sonra kaydeder ve yaklaşık 10 saniye daha erken açılır.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "G Sensor starts",
+                    "G Sensor démarre",
+                    "G Sensor arranca",
+                    "G Sensor запускается",
+                    "G Sensor startet",
+                    "G Sensor parte",
+                    "G Sensor abre",
+                    "G Sensor 可以启动了",
+                    "G Sensor açılıyor",
+                ],
+                texts: [
+                    "It no longer refuses to start. It still waits about 10 seconds first, as in a browser.",
+                    "Il ne refuse plus de démarrer. Il attend toujours une dizaine de secondes avant, comme dans un navigateur.",
+                    "Ya no se niega a arrancar. Sigue esperando unos 10 segundos antes, como en un navegador.",
+                    "Игра больше не отказывается запускаться. Как и в браузере, она сначала ждёт около 10 секунд.",
+                    "Es verweigert den Start nicht mehr. Wie im Browser wartet es vorher noch etwa 10 Sekunden.",
+                    "Non si rifiuta più di partire. Aspetta comunque circa 10 secondi prima, come in un browser.",
+                    "Ele não se recusa mais a abrir. Ainda espera cerca de 10 segundos antes, como num navegador.",
+                    "不再拒绝启动。和在浏览器中一样，它仍会先等待约 10 秒。",
+                    "Artık açılmayı reddetmiyor. Tarayıcıda olduğu gibi önce yaklaşık 10 saniye bekliyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Faster,
+                titles: [
+                    "3D games draw faster",
+                    "Les jeux en 3D se dessinent plus vite",
+                    "Los juegos en 3D se dibujan más rápido",
+                    "3D-игры рисуются быстрее",
+                    "3D-Spiele zeichnen schneller",
+                    "I giochi 3D si disegnano più in fretta",
+                    "Jogos 3D desenham mais rápido",
+                    "3D 游戏绘制更快",
+                    "3D oyunlar daha hızlı çiziliyor",
+                ],
+                texts: [
+                    "Games drawn with Flash's triangles draw their picture twice as fast. Police Car Drift is still slow: its 3D engine runs in ActionScript.",
+                    "Les jeux dessinés avec les triangles de Flash affichent leur image deux fois plus vite. Police Car Drift reste lent\u{a0}: son moteur 3D tourne en ActionScript.",
+                    "Los juegos dibujados con los triángulos de Flash muestran su imagen el doble de rápido. Police Car Drift sigue lento: su motor 3D funciona en ActionScript.",
+                    "Игры, рисующие треугольниками Flash, выводят картинку вдвое быстрее. Police Car Drift всё ещё медленная: её 3D-движок работает на ActionScript.",
+                    "Spiele, die mit den Dreiecken von Flash zeichnen, bauen ihr Bild doppelt so schnell auf. Police Car Drift bleibt langsam: Seine 3D-Engine läuft in ActionScript.",
+                    "I giochi disegnati con i triangoli di Flash mostrano l'immagine il doppio più in fretta. Police Car Drift resta lento: il suo motore 3D gira in ActionScript.",
+                    "Jogos desenhados com os triângulos do Flash mostram a imagem duas vezes mais rápido. Police Car Drift continua lento: seu motor 3D roda em ActionScript.",
+                    "用 Flash 三角形绘制的游戏，画面绘制速度提高一倍。Police Car Drift 仍然较慢：它的 3D 引擎运行在 ActionScript 中。",
+                    "Flash üçgenleriyle çizilen oyunlar görüntülerini iki kat hızlı çiziyor. Police Car Drift hâlâ yavaş: 3D motoru ActionScript'te çalışıyor.",
+                ],
+            },
+        ],
+    },
+    Release {
+        version: "2.1.1",
+        date: "2026-11-19",
+        notes: &[
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "Smooth edges",
+                    "Bords lissés",
+                    "Bordes suavizados",
+                    "Сглаженные края",
+                    "Glatte Kanten",
+                    "Bordi smussati",
+                    "Bordas suavizadas",
+                    "边缘平滑",
+                    "Yumuşak kenarlar",
+                ],
+                texts: [
+                    "Shapes and text are smoothed as in Flash. The Antialiasing switch, in Screen, turns it off for a game that slows down.",
+                    "Les formes et le texte sont lissés comme dans Flash. L'interrupteur Anticrénelage, dans Écran, le coupe pour un jeu qui ralentit.",
+                    "Las formas y el texto se suavizan como en Flash. El interruptor Suavizado de bordes, en Imagen, lo apaga para un juego que se ralentiza.",
+                    "Фигуры и текст сглаживаются, как во Flash. Переключатель «Сглаживание» в разделе «Изображение» отключает его для игры, которая тормозит.",
+                    "Formen und Text werden wie in Flash geglättet. Der Schalter Kantenglättung unter Bildschirm schaltet das für ein Spiel ab, das dadurch langsamer wird.",
+                    "Forme e testo sono smussati come in Flash. L'interruttore Antialiasing, in Immagine, lo disattiva per un gioco che rallenta.",
+                    "Formas e texto são suavizados como no Flash. A chave Antisserrilhado, em Imagem, desliga isso para um jogo que fica lento.",
+                    "图形和文字会像在 Flash 中一样平滑显示。如果游戏因此变慢，可在“屏幕”中关闭“抗锯齿”。",
+                    "Şekiller ve yazılar Flash'taki gibi yumuşatılıyor. Görüntü içindeki Kenar yumuşatma anahtarı, yavaşlayan bir oyun için bunu kapatır.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Import shows its pictures again",
+                    "Importer montre de nouveau ses images",
+                    "Importar vuelve a mostrar sus imágenes",
+                    "«Загрузка» снова показывает картинки",
+                    "Import zeigt wieder seine Bilder",
+                    "Importa mostra di nuovo le immagini",
+                    "Importar volta a mostrar as imagens",
+                    "“导入”重新显示图片",
+                    "Aktar yine resimlerini gösteriyor",
+                ],
+                texts: [
+                    "The shelves and the screenshots in a game's details came from a Flashpoint server that has closed.",
+                    "Les étagères et les captures des détails d'un jeu venaient d'un serveur Flashpoint qui a fermé.",
+                    "Los estantes y las capturas de los detalles de un juego venían de un servidor de Flashpoint que cerró.",
+                    "Полки и скриншоты в описании игры шли с сервера Flashpoint, который закрылся.",
+                    "Die Regale und die Screenshots in den Details eines Spiels kamen von einem Flashpoint-Server, der abgeschaltet wurde.",
+                    "Gli scaffali e le schermate nei dettagli di un gioco venivano da un server di Flashpoint che ha chiuso.",
+                    "As prateleiras e as capturas nos detalhes de um jogo vinham de um servidor do Flashpoint que foi desativado.",
+                    "货架和游戏详情中的截图来自一个已关闭的 Flashpoint 服务器。",
+                    "Raflar ve oyun ayrıntılarındaki ekran görüntüleri, kapanan bir Flashpoint sunucusundan geliyordu.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Games locked to their website start again",
+                    "Les jeux liés à leur site démarrent de nouveau",
+                    "Los juegos atados a su web vuelven a arrancar",
+                    "Игры, привязанные к своему сайту, снова запускаются",
+                    "Spiele mit Seitensperre starten wieder",
+                    "I giochi legati al proprio sito ripartono",
+                    "Jogos presos ao próprio site voltam a abrir",
+                    "限定网站的游戏可以重新启动",
+                    "Kendi sitesine kilitli oyunlar yine açılıyor",
+                ],
+                texts: [
+                    "Some games refuse to start anywhere but on their own site; FlashNX now gives them the address of their page.",
+                    "Certains jeux refusent de démarrer ailleurs que sur leur site\u{a0}; FlashNX leur donne maintenant l'adresse de leur page.",
+                    "Algunos juegos se niegan a arrancar fuera de su propio sitio; FlashNX ahora les da la dirección de su página.",
+                    "Некоторые игры запускаются только на своём сайте; теперь FlashNX сообщает им адрес их страницы.",
+                    "Manche Spiele starten nur auf ihrer eigenen Website; FlashNX gibt ihnen jetzt die Adresse ihrer Seite.",
+                    "Alcuni giochi si rifiutano di partire fuori dal loro sito; ora FlashNX dà loro l'indirizzo della loro pagina.",
+                    "Alguns jogos se recusam a abrir fora do próprio site; agora o FlashNX passa a eles o endereço da página.",
+                    "有些游戏只肯在自己的网站上运行；现在 FlashNX 会把网页地址告诉它们。",
+                    "Bazı oyunlar kendi siteleri dışında açılmayı reddeder; FlashNX artık onlara sayfalarının adresini veriyor.",
+                ],
+            },
+        ],
+    },
+    Release {
+        version: "2.1.0",
+        date: "2026-11-11",
+        notes: &[
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "1080p on a TV",
+                    "1080p sur la télé",
+                    "1080p en la tele",
+                    "1080p на телевизоре",
+                    "1080p am Fernseher",
+                    "1080p sulla TV",
+                    "1080p na TV",
+                    "电视上的 1080p",
+                    "Televizyonda 1080p",
+                ],
+                texts: [
+                    "Docked, games are drawn at 1920x1080 instead of being stretched from 720p: sharper lines and text.",
+                    "Sur le dock, les jeux sont dessinés en 1920x1080 au lieu d'être étirés depuis le 720p\u{a0}: traits et texte plus nets.",
+                    "En el dock, los juegos se dibujan a 1920x1080 en vez de estirarse desde 720p: líneas y texto más nítidos.",
+                    "В доке игры рисуются в 1920x1080, а не растягиваются из 720p: линии и текст чётче.",
+                    "Im Dock werden Spiele in 1920x1080 gezeichnet, statt aus 720p hochgezogen zu werden: schärfere Linien und Texte.",
+                    "Nel dock, i giochi sono disegnati a 1920x1080 invece di essere allungati da 720p: linee e testo più nitidi.",
+                    "No dock, os jogos são desenhados em 1920x1080 em vez de esticados a partir de 720p: linhas e texto mais nítidos.",
+                    "接上底座时，游戏以 1920x1080 绘制，而不是从 720p 拉伸：线条和文字更清晰。",
+                    "Dock'tayken oyunlar 720p'den gerilmek yerine 1920x1080'de çiziliyor: çizgiler ve yazılar daha net.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "A spinner while a game loads",
+                    "Une roue pendant le chargement",
+                    "Un indicador mientras carga un juego",
+                    "Индикатор при загрузке игры",
+                    "Ein Ladekreis beim Laden",
+                    "Una rotella mentre il gioco carica",
+                    "Um indicador enquanto o jogo carrega",
+                    "加载时的转圈提示",
+                    "Oyun yüklenirken dönen simge",
+                ],
+                texts: [
+                    "A game that computes or loads for several seconds no longer looks frozen: a spinner turns in a corner.",
+                    "Un jeu qui calcule ou charge pendant plusieurs secondes n'a plus l'air figé\u{a0}: une roue tourne dans un coin.",
+                    "Un juego que calcula o carga durante varios segundos ya no parece congelado: un indicador gira en una esquina.",
+                    "Игра, которая несколько секунд что-то считает или загружает, больше не выглядит зависшей: в углу крутится индикатор.",
+                    "Ein Spiel, das mehrere Sekunden rechnet oder lädt, wirkt nicht mehr eingefroren: In einer Ecke dreht sich ein Kreis.",
+                    "Un gioco che calcola o carica per diversi secondi non sembra più bloccato: una rotella gira in un angolo.",
+                    "Um jogo que calcula ou carrega por vários segundos não parece mais travado: um indicador gira num canto.",
+                    "游戏计算或加载数秒时不再像卡死一样：角落里会有一个转圈图标。",
+                    "Birkaç saniye hesaplayan ya da yükleyen bir oyun artık donmuş gibi görünmüyor: bir köşede bir simge dönüyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "Missing covers",
+                    "Jaquettes manquantes",
+                    "Portadas que faltan",
+                    "Недостающие обложки",
+                    "Fehlende Cover",
+                    "Copertine mancanti",
+                    "Capas faltando",
+                    "缺少的封面",
+                    "Eksik kapaklar",
+                ],
+                texts: [
+                    "Settings > Library > Missing covers finds a cover for every game that has none.",
+                    "Réglages > Bibliothèque > Jaquettes manquantes trouve une jaquette pour chaque jeu qui n'en a pas.",
+                    "Ajustes > Biblioteca > Portadas que faltan encuentra una portada para cada juego que no tiene.",
+                    "Настройки > Библиотека > Недостающие обложки находит обложку для каждой игры, у которой её нет.",
+                    "Einstellungen > Bibliothek > Fehlende Cover findet ein Cover für jedes Spiel, das keins hat.",
+                    "Impostazioni > Libreria > Copertine mancanti trova una copertina per ogni gioco che non ce l'ha.",
+                    "Ajustes > Biblioteca > Capas faltando encontra uma capa para cada jogo que não tem.",
+                    "设置 > 游戏库 > 缺少的封面 会为每个没有封面的游戏找到封面。",
+                    "Ayarlar > Kütüphane > Eksik kapaklar, kapağı olmayan her oyuna bir kapak bulur.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "Translated descriptions",
+                    "Descriptions traduites",
+                    "Descripciones traducidas",
+                    "Перевод описаний",
+                    "Übersetzte Beschreibungen",
+                    "Descrizioni tradotte",
+                    "Descrições traduzidas",
+                    "翻译游戏简介",
+                    "Çevrilen açıklamalar",
+                ],
+                texts: [
+                    "In a Flashpoint game's details, X translates its description into the language of the interface.",
+                    "Dans les détails d'un jeu Flashpoint, X traduit sa description dans la langue de l'interface.",
+                    "En los detalles de un juego de Flashpoint, X traduce su descripción al idioma de la interfaz.",
+                    "В описании игры Flashpoint кнопка X переводит текст на язык интерфейса.",
+                    "In den Details eines Flashpoint-Spiels übersetzt X die Beschreibung in die Sprache der Oberfläche.",
+                    "Nei dettagli di un gioco Flashpoint, X traduce la descrizione nella lingua dell'interfaccia.",
+                    "Nos detalhes de um jogo do Flashpoint, X traduz a descrição para o idioma da interface.",
+                    "在 Flashpoint 游戏详情中，按 X 可将简介翻译成界面语言。",
+                    "Bir Flashpoint oyununun ayrıntılarında X, açıklamayı arayüz diline çevirir.",
+                ],
+            },
+            Note {
+                kind: Kind::Changed,
+                titles: [
+                    "Overclock: Auto",
+                    "Overclock\u{a0}: Auto",
+                    "Overclock: Auto",
+                    "Разгон: Авто",
+                    "Overclock: Auto",
+                    "Overclock: Auto",
+                    "Overclock: Auto",
+                    "超频：自动",
+                    "Overclock: Otomatik",
+                ],
+                texts: [
+                    "Auto also speeds the console up when the picture judders, not only when the game slows down.",
+                    "Auto accélère aussi la console quand l'image saccade, pas seulement quand le jeu ralentit.",
+                    "Auto también acelera la consola cuando la imagen da tirones, no solo cuando el juego va lento.",
+                    "Режим «Авто» ускоряет консоль и тогда, когда картинка дёргается, а не только когда игра замедляется.",
+                    "Auto beschleunigt die Konsole auch, wenn das Bild ruckelt, nicht nur, wenn das Spiel langsamer wird.",
+                    "Auto accelera la console anche quando l'immagine scatta, non solo quando il gioco rallenta.",
+                    "Auto também acelera o console quando a imagem engasga, não só quando o jogo fica lento.",
+                    "画面卡顿时，“自动”也会提升主机频率，而不只是在游戏变慢时。",
+                    "Otomatik, yalnızca oyun yavaşladığında değil, görüntü takıldığında da konsolu hızlandırır.",
+                ],
+            },
+            Note {
+                kind: Kind::Faster,
+                titles: [
+                    "Many games run faster",
+                    "Beaucoup de jeux tournent plus vite",
+                    "Muchos juegos van más rápido",
+                    "Многие игры работают быстрее",
+                    "Viele Spiele laufen schneller",
+                    "Molti giochi sono più veloci",
+                    "Muitos jogos rodam mais rápido",
+                    "许多游戏运行更快",
+                    "Birçok oyun daha hızlı",
+                ],
+                texts: [
+                    "Glow effects, games that draw their shapes from code, physics games such as Happy Wheels, and games compiled from C or C++.",
+                    "Effets de lueur, jeux qui dessinent leurs formes par le code, jeux de physique comme Happy Wheels, et jeux compilés depuis le C ou le C++.",
+                    "Efectos de brillo, juegos que dibujan sus formas por código, juegos de física como Happy Wheels y juegos compilados desde C o C++.",
+                    "Эффекты свечения, игры, рисующие фигуры кодом, физические игры вроде Happy Wheels и игры, собранные из C или C++.",
+                    "Leuchteffekte, Spiele, die ihre Formen per Code zeichnen, Physikspiele wie Happy Wheels und aus C oder C++ kompilierte Spiele.",
+                    "Effetti di bagliore, giochi che disegnano le forme via codice, giochi di fisica come Happy Wheels e giochi compilati da C o C++.",
+                    "Efeitos de brilho, jogos que desenham formas por código, jogos de física como Happy Wheels e jogos compilados de C ou C++.",
+                    "发光特效、用代码绘制图形的游戏、Happy Wheels 等物理游戏，以及由 C 或 C++ 编译的游戏。",
+                    "Parlama efektleri, şekillerini kodla çizen oyunlar, Happy Wheels gibi fizik oyunları ve C ya da C++'tan derlenen oyunlar.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Super Mario Bros. Crossover plays",
+                    "Super Mario Bros. Crossover est jouable",
+                    "Super Mario Bros. Crossover es jugable",
+                    "Super Mario Bros. Crossover работает",
+                    "Super Mario Bros. Crossover läuft",
+                    "Super Mario Bros. Crossover è giocabile",
+                    "Super Mario Bros. Crossover funciona",
+                    "Super Mario Bros. Crossover 可以玩了",
+                    "Super Mario Bros. Crossover oynanıyor",
+                ],
+                texts: [
+                    "It starts, plays, and its emulated console music runs smoothly.",
+                    "Il démarre, se joue, et sa musique de console émulée est fluide.",
+                    "Arranca, se juega y su música de consola emulada suena fluida.",
+                    "Игра запускается, в неё можно играть, а эмулированная музыка консолей звучит плавно.",
+                    "Es startet, ist spielbar, und seine emulierte Konsolenmusik läuft flüssig.",
+                    "Parte, si gioca e la sua musica da console emulata scorre fluida.",
+                    "Ele abre, dá para jogar, e a música de console emulada toca sem engasgos.",
+                    "可以启动和游玩，模拟的主机音乐也播放流畅。",
+                    "Açılıyor, oynanıyor ve öykünülen konsol müzikleri akıcı çalıyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                    "Alien Unlock、Ben 10、Powerpuff Girls Z",
+                    "Alien Unlock, Ben 10, Powerpuff Girls Z",
+                ],
+                texts: [
+                    "Alien Unlock 1 and 2 no longer freeze, Ben 10 Omniverse Collection's text sits in place, and Super Mix Z's bubbles come in its levels.",
+                    "Alien Unlock 1 et 2 ne se figent plus, le texte de Ben 10 Omniverse Collection est à sa place et les bulles de Super Mix Z arrivent dans ses niveaux.",
+                    "Alien Unlock 1 y 2 ya no se congelan, el texto de Ben 10 Omniverse Collection está en su sitio y las burbujas de Super Mix Z aparecen en sus niveles.",
+                    "Alien Unlock 1 и 2 больше не зависают, текст в Ben 10 Omniverse Collection стоит на месте, а пузыри Super Mix Z появляются на уровнях.",
+                    "Alien Unlock 1 und 2 frieren nicht mehr ein, der Text von Ben 10 Omniverse Collection sitzt richtig, und die Blasen von Super Mix Z erscheinen in den Levels.",
+                    "Alien Unlock 1 e 2 non si bloccano più, il testo di Ben 10 Omniverse Collection è al suo posto e le bolle di Super Mix Z arrivano nei livelli.",
+                    "Alien Unlock 1 e 2 não travam mais, o texto de Ben 10 Omniverse Collection fica no lugar e as bolhas de Super Mix Z aparecem nas fases.",
+                    "Alien Unlock 1 和 2 不再卡住，Ben 10 Omniverse Collection 的文字位置正确，Super Mix Z 的关卡中会出现泡泡。",
+                    "Alien Unlock 1 ve 2 artık donmuyor, Ben 10 Omniverse Collection'ın yazıları yerinde duruyor ve Super Mix Z'nin baloncukları bölümlerde çıkıyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Thin lines no longer vanish",
+                    "Les traits fins ne disparaissent plus",
+                    "Las líneas finas ya no desaparecen",
+                    "Тонкие линии больше не исчезают",
+                    "Dünne Linien verschwinden nicht mehr",
+                    "Le linee sottili non spariscono più",
+                    "Linhas finas não somem mais",
+                    "细线不再消失",
+                    "İnce çizgiler artık kaybolmuyor",
+                ],
+                texts: [
+                    "A line thinner than a pixel on screen disappeared or broke into dashes.",
+                    "Un trait plus fin qu'un pixel à l'écran disparaissait ou se cassait en pointillés.",
+                    "Una línea más fina que un píxel en pantalla desaparecía o se rompía en trazos.",
+                    "Линия тоньше пикселя на экране пропадала или распадалась на штрихи.",
+                    "Eine Linie, die auf dem Bildschirm dünner als ein Pixel war, verschwand oder zerfiel in Striche.",
+                    "Una linea più sottile di un pixel sullo schermo spariva o si spezzava in trattini.",
+                    "Uma linha mais fina que um pixel na tela sumia ou se partia em tracinhos.",
+                    "屏幕上细于一个像素的线条以前会消失或断成虚线。",
+                    "Ekranda bir pikselden ince bir çizgi kayboluyor ya da kesik kesik görünüyordu.",
+                ],
+            },
+        ],
+    },
+    Release {
+        version: "2.0.2",
+        date: "2026-10-21",
+        notes: &[
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "The full Happy Wheels",
+                    "Happy Wheels complet",
+                    "Happy Wheels completo",
+                    "Полная версия Happy Wheels",
+                    "Das komplette Happy Wheels",
+                    "Happy Wheels completo",
+                    "Happy Wheels completo",
+                    "完整版 Happy Wheels",
+                    "Tam Happy Wheels",
+                ],
+                texts: [
+                    "Flashpoint games bigger than 4 GB now download and play.",
+                    "Les jeux Flashpoint de plus de 4 Go se téléchargent et se jouent.",
+                    "Los juegos de Flashpoint de más de 4 GB ahora se descargan y se juegan.",
+                    "Игры Flashpoint больше 4 ГБ теперь скачиваются и запускаются.",
+                    "Flashpoint-Spiele über 4 GB lassen sich jetzt laden und spielen.",
+                    "I giochi Flashpoint oltre i 4 GB ora si scaricano e si giocano.",
+                    "Jogos do Flashpoint com mais de 4 GB agora baixam e rodam.",
+                    "超过 4 GB 的 Flashpoint 游戏现在可以下载和游玩。",
+                    "4 GB'tan büyük Flashpoint oyunları artık indirilip oynanabiliyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "No save lost from the HOME Menu",
+                    "Plus de sauvegarde perdue depuis le menu HOME",
+                    "Ninguna partida perdida desde el menú HOME",
+                    "Сохранения не теряются при выходе через HOME",
+                    "Kein Spielstand geht im HOME-Menü verloren",
+                    "Nessun salvataggio perso dal menu HOME",
+                    "Nenhum save perdido pelo menu HOME",
+                    "从 HOME 菜单关闭不再丢失存档",
+                    "HOME menüsünden kapatınca kayıt kaybolmuyor",
+                ],
+                texts: [
+                    "Closing FlashNX from the HOME Menu no longer loses a game's last save.",
+                    "Fermer FlashNX depuis le menu HOME ne perd plus la dernière sauvegarde d'un jeu.",
+                    "Cerrar FlashNX desde el menú HOME ya no pierde la última partida guardada de un juego.",
+                    "Закрытие FlashNX из меню HOME больше не теряет последнее сохранение игры.",
+                    "FlashNX über das HOME-Menü zu schließen, verliert nicht mehr den letzten Spielstand eines Spiels.",
+                    "Chiudere FlashNX dal menu HOME non perde più l'ultimo salvataggio di un gioco.",
+                    "Fechar o FlashNX pelo menu HOME não perde mais o último save de um jogo.",
+                    "从 HOME 菜单关闭 FlashNX 时，不会再丢失游戏的最新存档。",
+                    "FlashNX'i HOME menüsünden kapatmak artık bir oyunun son kaydını kaybettirmiyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                    "Puffle Launch、Pufflescape、Raze 2",
+                    "Puffle Launch, Pufflescape, Raze 2",
+                ],
+                texts: [
+                    "Puffle Launch keeps its progress, Pufflescape its scores, and Raze 2 gets past its loading screen.",
+                    "Puffle Launch garde sa progression, Pufflescape ses scores, et Raze 2 passe son écran de chargement.",
+                    "Puffle Launch guarda su progreso, Pufflescape sus puntuaciones y Raze 2 pasa su pantalla de carga.",
+                    "Puffle Launch сохраняет прогресс, Pufflescape сохраняет рекорды, а Raze 2 проходит экран загрузки.",
+                    "Puffle Launch behält den Fortschritt, Pufflescape die Punktestände, und Raze 2 kommt über den Ladebildschirm hinaus.",
+                    "Puffle Launch conserva i progressi, Pufflescape i punteggi, e Raze 2 supera la schermata di caricamento.",
+                    "Puffle Launch guarda o progresso, Pufflescape as pontuações, e Raze 2 passa da tela de carregamento.",
+                    "Puffle Launch 会保存进度，Pufflescape 会保存分数，Raze 2 能越过加载画面。",
+                    "Puffle Launch ilerlemesini, Pufflescape skorlarını saklıyor; Raze 2 de yükleme ekranını geçiyor.",
+                ],
+            },
+        ],
+    },
+    Release {
+        version: "2.0.1",
+        date: "2026-10-18",
+        notes: &[
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "FlashNX updates itself",
+                    "FlashNX se met à jour",
+                    "FlashNX se actualiza solo",
+                    "FlashNX обновляется сам",
+                    "FlashNX aktualisiert sich selbst",
+                    "FlashNX si aggiorna da solo",
+                    "O FlashNX se atualiza sozinho",
+                    "FlashNX 可以自动更新",
+                    "FlashNX kendini güncelliyor",
+                ],
+                texts: [
+                    "When a newer version is out, FlashNX offers it once and installs it only if you accept. Settings > About checks again.",
+                    "Quand une nouvelle version sort, FlashNX la propose une fois et ne l'installe que si tu acceptes. Réglages > À propos vérifie de nouveau.",
+                    "Cuando sale una versión nueva, FlashNX la ofrece una vez y solo la instala si aceptas. Ajustes > Acerca de vuelve a comprobarlo.",
+                    "Когда выходит новая версия, FlashNX один раз предлагает её и устанавливает только с вашего согласия. Проверить снова можно в Настройки > О программе.",
+                    "Erscheint eine neue Version, bietet FlashNX sie einmal an und installiert sie nur, wenn du zustimmst. Einstellungen > Info prüft erneut.",
+                    "Quando esce una nuova versione, FlashNX la propone una volta e la installa solo se accetti. Impostazioni > Informazioni controlla di nuovo.",
+                    "Quando sai uma versão nova, o FlashNX a oferece uma vez e só instala se você aceitar. Ajustes > Sobre verifica de novo.",
+                    "有新版本时，FlashNX 会提示一次，只有你同意才会安装。可在 设置 > 关于 中再次检查。",
+                    "Yeni bir sürüm çıktığında FlashNX bunu bir kez önerir ve yalnızca kabul edersen kurar. Ayarlar > Hakkında yeniden denetler.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Downloads that do not fit",
+                    "Les téléchargements trop gros",
+                    "Descargas que no caben",
+                    "Загрузки, которые не помещаются",
+                    "Downloads, die nicht passen",
+                    "Download che non entrano",
+                    "Downloads que não cabem",
+                    "放不下的下载",
+                    "Sığmayan indirmeler",
+                ],
+                texts: [
+                    "A download too big for the SD card stops at once and says how much room to free.",
+                    "Un téléchargement trop gros pour la carte SD s'arrête tout de suite et dit combien de place libérer.",
+                    "Una descarga demasiado grande para la tarjeta SD se detiene enseguida y dice cuánto espacio liberar.",
+                    "Загрузка, слишком большая для SD-карты, сразу останавливается и сообщает, сколько места освободить.",
+                    "Ein Download, der zu groß für die SD-Karte ist, stoppt sofort und sagt, wie viel Platz frei werden muss.",
+                    "Un download troppo grande per la scheda SD si ferma subito e dice quanto spazio liberare.",
+                    "Um download grande demais para o cartão SD para na hora e diz quanto espaço liberar.",
+                    "下载内容超出 SD 卡容量时会立即停止，并告诉你需要释放多少空间。",
+                    "SD kart için fazla büyük bir indirme hemen durur ve ne kadar yer açılması gerektiğini söyler.",
+                ],
+            },
+        ],
+    },
+    Release {
+        version: "2.0.0",
+        date: "2026-10-16",
+        notes: &[
+            Note {
+                kind: Kind::Changed,
+                titles: [
+                    "A new interface",
+                    "Une nouvelle interface",
+                    "Una interfaz nueva",
+                    "Новый интерфейс",
+                    "Eine neue Oberfläche",
+                    "Una nuova interfaccia",
+                    "Uma nova interface",
+                    "全新界面",
+                    "Yeni bir arayüz",
+                ],
+                texts: [
+                    "The console's fonts and button glyphs, icons, covers of every shape, and sounds. Play shows your folders under the tabs.",
+                    "Les polices et les boutons de la console, des icônes, des jaquettes de toutes formes et des sons. Jouer montre tes dossiers sous les onglets.",
+                    "Las fuentes y los botones de la consola, iconos, portadas de todas las formas y sonidos. Jugar muestra tus carpetas bajo las pestañas.",
+                    "Шрифты и значки кнопок консоли, иконки, обложки любой формы и звуки. Во вкладке «Играть» видны ваши папки.",
+                    "Die Schriften und Tastensymbole der Konsole, Icons, Cover in jeder Form und Töne. Spielen zeigt deine Ordner unter den Tabs.",
+                    "I caratteri e i tasti della console, icone, copertine di ogni forma e suoni. Gioca mostra le tue cartelle sotto le schede.",
+                    "As fontes e os botões do console, ícones, capas de todos os formatos e sons. Jogar mostra suas pastas abaixo das abas.",
+                    "使用主机的字体和按键图标，加入图标、各种形状的封面和音效。“游戏”页在标签下方显示你的文件夹。",
+                    "Konsolun yazı tipleri ve tuş simgeleri, ikonlar, her biçimde kapaklar ve sesler. Oyna, klasörlerini sekmelerin altında gösterir.",
+                ],
+            },
+            Note {
+                kind: Kind::Changed,
+                titles: [
+                    "Options, pause and settings in panels",
+                    "Options, pause et réglages en panneaux",
+                    "Opciones, pausa y ajustes en paneles",
+                    "Параметры, пауза и настройки в панелях",
+                    "Optionen, Pause und Einstellungen als Leisten",
+                    "Opzioni, pausa e impostazioni in pannelli",
+                    "Opções, pausa e ajustes em painéis",
+                    "选项、暂停和设置改为面板",
+                    "Seçenekler, duraklatma ve ayarlar panellerde",
+                ],
+                texts: [
+                    "A game's options open on the right with its cover, the pause menu down the left over the game, and Settings is laid out like the console's.",
+                    "Les options d'un jeu s'ouvrent à droite avec sa jaquette, le menu pause à gauche par-dessus le jeu, et Réglages est rangé comme sur la console.",
+                    "Las opciones de un juego se abren a la derecha con su portada, el menú de pausa a la izquierda sobre el juego, y Ajustes se organiza como en la consola.",
+                    "Параметры игры открываются справа вместе с обложкой, меню паузы слева поверх игры, а Настройки устроены как в консоли.",
+                    "Die Optionen eines Spiels öffnen sich rechts mit seinem Cover, das Pausenmenü links über dem Spiel, und die Einstellungen sind wie die der Konsole aufgebaut.",
+                    "Le opzioni di un gioco si aprono a destra con la copertina, il menu di pausa a sinistra sopra il gioco, e Impostazioni è organizzato come quello della console.",
+                    "As opções de um jogo abrem à direita com a capa, o menu de pausa à esquerda sobre o jogo, e Ajustes é organizado como o do console.",
+                    "游戏选项在右侧打开并显示封面，暂停菜单在左侧覆盖游戏，设置页的布局和主机一样。",
+                    "Bir oyunun seçenekleri kapağıyla sağda, duraklatma menüsü oyunun üstünde solda açılır; Ayarlar da konsoldaki gibi düzenlendi.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "Shelves in Import",
+                    "Des étagères dans Importer",
+                    "Estantes en Importar",
+                    "Полки во вкладке «Загрузка»",
+                    "Regale im Import",
+                    "Scaffali in Importa",
+                    "Prateleiras em Importar",
+                    "“导入”中的货架",
+                    "Aktar'da raflar",
+                ],
+                texts: [
+                    "Import opens on Flashpoint games picked at random, and on a studio drawn from the whole archive.",
+                    "Importer s'ouvre sur des jeux Flashpoint tirés au hasard et sur un studio tiré dans toute l'archive.",
+                    "Importar se abre con juegos de Flashpoint elegidos al azar y un estudio sacado de todo el archivo.",
+                    "«Загрузка» открывается со случайными играми Flashpoint и студией, выбранной из всего архива.",
+                    "Import öffnet mit zufällig gewählten Flashpoint-Spielen und einem Studio aus dem ganzen Archiv.",
+                    "Importa si apre su giochi Flashpoint scelti a caso e su uno studio estratto da tutto l'archivio.",
+                    "Importar abre com jogos do Flashpoint sorteados e um estúdio sorteado de todo o acervo.",
+                    "“导入”页会显示随机挑选的 Flashpoint 游戏，以及从整个档案中随机抽取的工作室。",
+                    "Aktar, rastgele seçilen Flashpoint oyunları ve tüm arşivden çekilen bir stüdyoyla açılır.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "Up to four players",
+                    "Jusqu'à quatre joueurs",
+                    "Hasta cuatro jugadores",
+                    "До четырёх игроков",
+                    "Bis zu vier Spieler",
+                    "Fino a quattro giocatori",
+                    "Até quatro jogadores",
+                    "最多四名玩家",
+                    "Dört oyuncuya kadar",
+                ],
+                texts: [
+                    "Each with a controller of their own, and a single Joy-Con held on its side counts as a whole controller.",
+                    "Chacun avec sa manette, et un Joy-Con seul tenu à l'horizontale compte comme une manette entière.",
+                    "Cada uno con su mando, y un Joy-Con solo en horizontal cuenta como un mando entero.",
+                    "У каждого свой контроллер, а один Joy-Con, повёрнутый горизонтально, считается полноценным контроллером.",
+                    "Jeder mit eigenem Controller, und ein einzelner, quer gehaltener Joy-Con zählt als ganzer Controller.",
+                    "Ognuno col proprio controller, e un solo Joy-Con tenuto in orizzontale vale come un controller intero.",
+                    "Cada um com seu controle, e um Joy-Con sozinho na horizontal conta como um controle inteiro.",
+                    "每人一个手柄，单独横握的一只 Joy-Con 也算作一个完整手柄。",
+                    "Herkesin kendi kumandası olur; yatay tutulan tek bir Joy-Con da tam bir kumanda sayılır.",
+                ],
+            },
+            Note {
+                kind: Kind::Added,
+                titles: [
+                    "A game as its own app",
+                    "Un jeu en appli à part",
+                    "Un juego como app propia",
+                    "Игра как отдельное приложение",
+                    "Ein Spiel als eigene App",
+                    "Un gioco come app a sé",
+                    "Um jogo como app próprio",
+                    "把游戏做成独立应用",
+                    "Kendi uygulaması olan bir oyun",
+                ],
+                texts: [
+                    "A tool attached to the release, run on a computer, turns a game into a Switch app that starts straight into it.",
+                    "Un outil joint à la version, lancé sur un ordinateur, fait d'un jeu une appli Switch qui démarre directement dessus.",
+                    "Una herramienta adjunta a la versión, usada en un ordenador, convierte un juego en una app de Switch que arranca directamente en él.",
+                    "Инструмент, приложенный к релизу и запускаемый на компьютере, превращает игру в приложение Switch, которое сразу её открывает.",
+                    "Ein dem Release beigelegtes Werkzeug macht am Computer aus einem Spiel eine Switch-App, die direkt darin startet.",
+                    "Uno strumento allegato alla versione, usato su un computer, trasforma un gioco in un'app Switch che parte direttamente nel gioco.",
+                    "Uma ferramenta anexada à versão, usada no computador, transforma um jogo num app de Switch que abre direto nele.",
+                    "随版本附带的工具可在电脑上运行，把一个游戏做成直接启动该游戏的 Switch 应用。",
+                    "Sürüme eklenen ve bilgisayarda çalıştırılan bir araç, bir oyunu doğrudan onu açan bir Switch uygulamasına dönüştürür.",
+                ],
+            },
+        ],
+    },
+];
+
+/// The version whose notes were opened last (`SEEN_FILE`), read once.
+static SEEN: Mutex<Option<std::string::String>> = Mutex::new(None);
+
+fn seen() -> std::string::String {
+    let Ok(mut g) = SEEN.lock() else { return std::string::String::new() };
+    if let Some(v) = g.as_ref() {
+        return v.clone();
+    }
+    let v = crate::sources::gamezip::read_file_bounded(SEEN_FILE, 256)
+        .map(|b| std::string::String::from_utf8_lossy(&b).trim().to_string())
+        .unwrap_or_default();
+    *g = Some(v.clone());
+    v
+}
+
+/// This version's notes not opened yet: the gold dot on the Réglages tab and
+/// on the section. Only for a version that has notes here.
+pub(crate) fn unseen() -> bool {
+    let here = crate::bugreport::APP_VERSION;
+    RELEASES.iter().any(|r| numbers(r.version) == numbers(here)) && seen() != here
+}
+
+/// The page was opened: no dot until the next version.
+pub(crate) fn mark_seen() {
+    if !unseen() {
+        return;
+    }
+    if let Ok(mut g) = SEEN.lock() {
+        *g = Some(crate::bugreport::APP_VERSION.to_string());
+    }
+    if std::fs::write(SEEN_FILE, crate::bugreport::APP_VERSION).is_ok() {
+        crate::sd::commit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_are_whole() {
+        for r in RELEASES {
+            assert!(!r.notes.is_empty(), "{}", r.version);
+            for n in r.notes {
+                for s in n.titles.iter().chain(n.texts.iter()) {
+                    assert!(!s.trim().is_empty(), "{}: empty note", r.version);
+                    assert!(!s.contains('\u{2014}') && !s.contains('\u{2013}'), "{}: dash in {}", r.version, s);
+                }
+            }
+        }
+        // Newest first.
+        for w in RELEASES.windows(2) {
+            assert!(numbers(w[0].version) > numbers(w[1].version));
+        }
+    }
+}

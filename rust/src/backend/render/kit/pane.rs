@@ -38,6 +38,9 @@ pub(crate) struct Pane<'a> {
     /// How much of the pill to draw: less than 1 while the page's focus is
     /// still on its way here from another part of the page.
     pub focus_alpha: f32,
+    /// Lines the help box gets (`HELP_LINES` but on a page that is mostly
+    /// its help, Quoi de neuf).
+    pub help_lines: usize,
 }
 
 /// The room a section title takes over its rows (Options.dc.html: 36 px).
@@ -46,16 +49,16 @@ const SECTION_H: f32 = 36.0;
 const ROW_GAP: f32 = 2.0;
 /// The help box always gets room for three lines, so the rows' area keeps its
 /// size (and the list does not jump) when the help under it grows.
-const HELP_LINES: usize = 3;
+pub(crate) const HELP_LINES: usize = 3;
 /// Width of the scrollbar's track, and the room the rows leave it.
 const BAR_W: f32 = 4.0;
 const BAR_ROOM: f32 = 14.0;
 
 /// Height the help box of a pane takes at the bottom of its rectangle, the gap
 /// above it included.
-pub(crate) fn help_room() -> f32 {
+pub(crate) fn help_room(lines: usize) -> f32 {
     let lh = (size::LABEL * 1.45).round();
-    28.0 + lh * HELP_LINES as f32 + 12.0
+    28.0 + lh * lines as f32 + 12.0
 }
 
 impl SwitchRenderBackend {
@@ -72,9 +75,9 @@ impl SwitchRenderBackend {
         w: f32,
         bottom: f32,
     ) -> (std::vec::Vec<(f32, f32, f32, f32)>, super::list::CtrlSegs, Option<(f32, f32, f32, f32)>) {
-        let help_room = if p.reserve_help { help_room() } else { 0.0 };
+        let help_room = if p.reserve_help { help_room(p.help_lines) } else { 0.0 };
         if !p.help.trim().is_empty() {
-            self.kit_help_box(x, bottom, w, p.help, HELP_LINES);
+            self.kit_help_box(x, bottom, w, p.help, p.help_lines);
         }
         let area_top = top;
         let area_bot = bottom - help_room;

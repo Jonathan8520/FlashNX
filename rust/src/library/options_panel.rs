@@ -33,7 +33,7 @@ use crate::backend::render::{
 pub(crate) const OPTIONS_ENTRIES: &[&str] = &[
     "FAVORI", "JAQUETTE", "DOSSIER", "RENOMMER", "RACCOURCI",
     "TOUCHES", "ECRAN", "OVERCLOCK",
-    "SUPPRIMER",
+    "SAUVEGARDE", "SUPPRIMER",
 ];
 
 /// Where row `key` of `OPTIONS_ENTRIES` sits (0 if it is not there).
@@ -290,6 +290,9 @@ pub(crate) fn with_options_sheet<R>(
     // value gives the game its own, and X takes it back. Not while it is being
     // changed, where the arrows need the room.
     let oc_note = if oc_armed || has_own(&p, "OVERCLOCK") { None } else { Some(u.tag_default) };
+    // The save row: Effacer while there is one, greyed with "Aucune" while
+    // there is none (the games folder listed once for the panel).
+    let has_save = crate::library::game_has_save(&entry.basename);
     let rows: std::vec::Vec<Row> = OPTIONS_ENTRIES
         .iter()
         .map(|k| match *k {
@@ -309,6 +312,8 @@ pub(crate) fn with_options_sheet<R>(
                 .choice(&oc_opts, oc_at)
                 .armed_if(oc_armed)
                 .note_in_room(oc_note, u.tag_default),
+            "SAUVEGARDE" if has_save => Row::new(Icon::Undo, u.opt_erase_save).danger(),
+            "SAUVEGARDE" => Row::new(Icon::Undo, u.opt_erase_save).value(u.save_none).dim(true),
             _ => Row::new(Icon::Trash, u.opt_delete_game).danger(),
         })
         .collect();
@@ -327,6 +332,8 @@ pub(crate) fn with_options_sheet<R>(
             keymap::POWER_AUTO => u.help_oc_auto,
             _ => u.help_oc_on,
         },
+        "SAUVEGARDE" if has_save => u.help_opt_erase_save,
+        "SAUVEGARDE" => u.help_opt_no_save,
         _ => u.help_opt_delete,
     };
     let help = help_of(key, p.power);
@@ -350,6 +357,7 @@ pub(crate) fn with_options_sheet<R>(
         }
         "FAVORI" => u.change,
         "OVERCLOCK" => u.edit,
+        "SAUVEGARDE" => u.erase,
         _ => lc.opt_delete,
     };
     // Armed, what Left / Right, A and B do now (input rule 2). On an
@@ -365,17 +373,19 @@ pub(crate) fn with_options_sheet<R>(
         .chain([(&[Btn::B][..], u.back)])
         .collect();
     let own_here = key == "OVERCLOCK" && has_own(&p, key);
-    let hints_act: std::vec::Vec<HintItem> = [(&[Btn::A][..], a_verb)]
+    // No save to erase: A does nothing on that row, so it is not offered.
+    let a_hint = (key != "SAUVEGARDE" || has_save).then_some((&[Btn::A][..], a_verb));
+    let hints_act: std::vec::Vec<HintItem> = a_hint
         .into_iter()
         .chain(other_game)
         .chain([(&[Btn::B][..], u.back)])
         .collect();
     // Two groups under their titles, the game in the library and the game as
-    // it plays, then the delete row on its own.
+    // it plays, then the two rows that erase, on their own.
     let sections = [
         (opt_row("FAVORI"), u.sec_library),
         (opt_row("TOUCHES"), u.sec_in_game),
-        (opt_row("SUPPRIMER"), ""),
+        (opt_row("SAUVEGARDE"), ""),
     ];
     let thumb = backend.cover_thumb(&entry.basename);
     let mut sheet = Sheet::new(&entry.display_name, &rows, selection);
@@ -438,6 +448,7 @@ pub(crate) fn is_options_family(screen: Screen) -> bool {
         screen,
         Screen::OptionsModal { .. }
             | Screen::DeleteConfirm { .. }
+            | Screen::EraseSaveConfirm { .. }
             | Screen::CoverPicker { .. }
             | Screen::TouchesMenu { .. }
             | Screen::ProfileList { .. }
@@ -477,6 +488,7 @@ pub(crate) fn family_game(screen: Screen) -> Option<usize> {
     Some(match screen {
         Screen::OptionsModal { game_idx, .. }
         | Screen::DeleteConfirm { game_idx, .. }
+        | Screen::EraseSaveConfirm { game_idx, .. }
         | Screen::CoverPicker { game_idx, .. }
         | Screen::TouchesMenu { game_idx, .. }
         | Screen::ProfileList { game_idx, .. }
@@ -498,6 +510,7 @@ fn branch_of(screen: Screen) -> usize {
         Screen::ScreenMenu { .. } => opt_row("ECRAN"),
         Screen::CoverPicker { .. } => opt_row("JAQUETTE"),
         Screen::DeleteConfirm { .. } => opt_row("SUPPRIMER"),
+        Screen::EraseSaveConfirm { .. } => opt_row("SAUVEGARDE"),
         _ => opt_row("TOUCHES"),
     }
 }
@@ -549,7 +562,10 @@ pub(crate) fn draw_options_family(
     // The page beside the options, or none. A question keeps the page it was
     // asked over beside the options, under it.
     let page = match screen {
-        Screen::OptionsModal { .. } | Screen::DeleteConfirm { .. } | Screen::CoverPicker { .. } => None,
+        Screen::OptionsModal { .. }
+        | Screen::DeleteConfirm { .. }
+        | Screen::EraseSaveConfirm { .. }
+        | Screen::CoverPicker { .. } => None,
         Screen::ProfileDeleteConfirm { game_idx, profile_idx, .. } => {
             Some(Screen::ProfileList { game_idx, selection: profile_idx })
         }
@@ -605,6 +621,7 @@ pub(crate) fn draw_options_family(
         Screen::ProfileDeleteConfirm { .. } => 2,
         Screen::GameFolderDelete { .. } => 3,
         Screen::CoverPicker { .. } => 4,
+        Screen::EraseSaveConfirm { .. } => 5,
         _ => 0,
     };
     if dialog_key != 0 {
@@ -1010,6 +1027,20 @@ fn draw_family_dialog(backend: &mut SwitchRenderBackend, screen: Screen, entry: 
                     body: u.delete_game_body.to_string(),
                     detail: Some(detail),
                     choices: [(u.cancel, false), (lc.opt_delete, true)],
+                    selection,
+                    danger: true,
+                },
+            );
+        }
+        Screen::EraseSaveConfirm { selection, .. } => {
+            show_question(
+                backend,
+                Question {
+                    icon: Icon::Undo,
+                    title: u.erase_save_title.to_string(),
+                    body: u.erase_save_body.to_string(),
+                    detail: Some(entry.display_name.clone()),
+                    choices: [(u.cancel, false), (u.erase, true)],
                     selection,
                     danger: true,
                 },

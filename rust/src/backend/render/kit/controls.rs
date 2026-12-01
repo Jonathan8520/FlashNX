@@ -335,6 +335,46 @@ impl SwitchRenderBackend {
         self.help_box(x, bottom, w, text, lines, true)
     }
 
+    /// `kit_help_box_lines` for a text that may be longer than the box: the
+    /// whole text wrapped, `lines` of it shown from line `first` (held so the
+    /// box stays full), and a thin bar at the box's right edge saying where
+    /// they are. Returns how many lines the whole text takes.
+    pub(crate) fn kit_help_box_scrolled(
+        &mut self,
+        x: f32,
+        bottom: f32,
+        w: f32,
+        text: &str,
+        lines: usize,
+        first: usize,
+    ) -> usize {
+        if text.trim().is_empty() {
+            return 0;
+        }
+        let lines = lines.max(1);
+        let all = self.kit_wrap(text, size::LABEL, help_text_w(w), 400);
+        let first = first.min(all.len().saturating_sub(lines));
+        let lh = (size::LABEL * 1.45).round();
+        let h = help_box_h(lines);
+        let y = bottom - h;
+        self.kit_rrect(x, y, w, h, radius::ROW, col::TILE);
+        self.kit_icon(x + 16.0, y + 14.0 + lh * 0.5, 18.0, Icon::Info, col::TEXT2);
+        let mut ly = y + 14.0 + lh * 0.5;
+        for line in all.iter().skip(first).take(lines) {
+            self.kit_text_mid(x + 16.0 + 18.0 + 12.0, ly, size::LABEL, line, col::TEXT2);
+            ly += lh;
+        }
+        if all.len() > lines {
+            let track = h - 24.0;
+            let thumb = (track * lines as f32 / all.len() as f32).max(16.0);
+            let at = first as f32 / (all.len() - lines) as f32;
+            let bx = x + w - 10.0;
+            self.kit_rrect(bx, y + 12.0, 3.0, track, 1.5, col::LINE);
+            self.kit_rrect(bx, y + 12.0 + (track - thumb) * at, 3.0, thumb, 1.5, col::TEXT3);
+        }
+        all.len()
+    }
+
     /// The help box, `max_lines` tall when `fixed`, else as tall as its text.
     fn help_box(&mut self, x: f32, bottom: f32, w: f32, text: &str, max_lines: usize, fixed: bool) -> f32 {
         if text.trim().is_empty() {

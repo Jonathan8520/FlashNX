@@ -91,6 +91,10 @@ pub(crate) enum Screen {
     /// back to OptionsModal. Destructive, hence the explicit step.
     /// `selection`: 0 = cancel (left, where it opens), 1 = delete.
     DeleteConfirm { game_idx: usize, selection: usize },
+    /// Confirm screen for OPTIONS > SAUVEGARDE: A erases the game's save
+    /// (`erase_game_save`) and goes back to the options, which stay open; B
+    /// goes back. `selection`: 0 = cancel (left, where it opens), 1 = erase.
+    EraseSaveConfirm { game_idx: usize, selection: usize },
     /// Cover picker (OPTIONS > JAQUETTE, v1.2.0). Lists Flashpoint search
     /// candidates from `State::cover_candidates`; `selection` indexes that vec.
     /// `State::cover_msg` (non-empty) shows a notice instead of a list (covers
@@ -196,6 +200,10 @@ pub(crate) enum Screen {
     /// `scroll_offset` the topmost visible row. A describes + sends, B goes
     /// back to the row that opened it.
     BugPicker { selection: usize, scroll_offset: usize },
+    /// Réglages > Quoi de neuf, in its list: the cursor on note `selection`
+    /// of them all (`whats_new`), its box read from line `line` (ZL / ZR, for
+    /// a note longer than the box).
+    WhatsNew { selection: usize, line: usize },
     /// A bug report or an idea the relay did not take, asked over the page:
     /// Fermer (0) or Réessayer (1), which sends the kept report again. `row` is
     /// the Aide et retours row the flow started on, carried rather than
@@ -4258,6 +4266,9 @@ fn set_screen_selection(s: &mut State, idx: usize) -> bool {
         Screen::DeleteConfirm { game_idx, selection } => {
             put!(selection, Screen::DeleteConfirm { game_idx, selection: idx })
         }
+        Screen::EraseSaveConfirm { game_idx, selection } => {
+            put!(selection, Screen::EraseSaveConfirm { game_idx, selection: idx })
+        }
         Screen::DistantHistoryConfirm { selection } => {
             put!(selection, Screen::DistantHistoryConfirm { selection: idx })
         }
@@ -4301,6 +4312,16 @@ fn set_screen_selection(s: &mut State, idx: usize) -> bool {
                 return false;
             }
             put!(selection, Screen::BugPicker { selection: idx, scroll_offset })
+        }
+        Screen::WhatsNew { selection, .. } => {
+            let rows = settings_tab::news_len();
+            if idx >= rows {
+                // No crumb over the list: its column cells start right after
+                // the rows, and `subpage_tap` counts them from 1.
+                settings_tab::subpage_tap(s, idx - rows + 1);
+                return false;
+            }
+            put!(selection, Screen::WhatsNew { selection: idx, line: 0 })
         }
         Screen::TouchesMenu { game_idx, selection } => {
             put!(selection, Screen::TouchesMenu { game_idx, selection: idx })
@@ -5375,6 +5396,10 @@ fn input_inner(button: &str) -> bool {
             handle_delete_confirm_input(&mut s, button, game_idx, selection);
             true
         }
+        Screen::EraseSaveConfirm { game_idx, selection } => {
+            handle_erase_save_confirm_input(&mut s, button, game_idx, selection);
+            true
+        }
         Screen::CoverPicker { game_idx, selection } => {
             // A is hoisted (HTTPS fetch); here we only move/cancel.
             handle_cover_picker_input(&mut s, button, game_idx, selection);
@@ -5551,6 +5576,10 @@ fn input_inner(button: &str) -> bool {
         Screen::SettingsKeymapEditor => false,
         Screen::BugPicker { selection, scroll_offset } => {
             handle_bug_picker_input(&mut s, button, selection, scroll_offset);
+            true
+        }
+        Screen::WhatsNew { selection, line } => {
+            settings_tab::handle_whats_new_input(&mut s, button, selection, line);
             true
         }
         Screen::SendFailed { row, .. } => {
@@ -10791,6 +10820,17 @@ fn handle_options_input(s: &mut State, button: &str, game_idx: usize, mut select
                     s.screen = Screen::GameFolderPicker { game_idx, selection: 0 };
                     return;
                 }
+                "SAUVEGARDE" => {
+                    // With a save, the question, on "Cancel" like deleting.
+                    // With none, nothing to erase: the row says so already.
+                    let has = s.entries.get(game_idx).is_some_and(|e| game_has_save(&e.basename));
+                    if has {
+                        s.screen = Screen::EraseSaveConfirm { game_idx, selection: 0 };
+                    } else {
+                        crate::sfx::choose(crate::sfx::Sfx::Error);
+                    }
+                    return;
+                }
                 "SUPPRIMER" => {
                     // On "Cancel": deleting is one press away, never zero.
                     s.screen = Screen::DeleteConfirm { game_idx, selection: 0 };
@@ -12274,6 +12314,121 @@ fn handle_delete_confirm_input(s: &mut State, button: &str, game_idx: usize, sel
     }
 }
 
+/// The erase-save question of a game's options. A on Effacer erases its save
+/// and goes back to the options, on the row, with a toast; Annuler, B or `-`
+/// go back without.
+fn handle_erase_save_confirm_input(s: &mut State, button: &str, game_idx: usize, selection: usize) {
+    let back = Screen::OptionsModal { game_idx, selection: options_panel::opt_row("SAUVEGARDE") };
+    match button {
+        "Left" | "StickLLeft" | "Right" | "StickLRight" => {
+            s.screen = Screen::EraseSaveConfirm { game_idx, selection: answer_at(button, selection) };
+        }
+        "A" if selection == 1 => {
+            let erased = erase_game_save(s, game_idx);
+            if erased > 0 {
+                set_toast(s, crate::loc_ui::ui().save_erased.to_string(), TOAST_OK);
+            }
+            s.screen = back;
+        }
+        "A" | "B" | "Minus" => s.screen = back,
+        _ => {}
+    }
+}
+
+/// Whether `file`, a name in the games folder, is one of the saves the game
+/// `basename` writes: `<basename>.<8 hex>.<object>.sol`, as
+/// `SwitchStorageBackend::game_path` names them, or the `.tmp` of one. The 8
+/// hex digits keep "Foo" from taking the saves of a game called "Foo.Bar".
+fn is_game_save_file(file: &str, basename: &str) -> bool {
+    let Some(rest) = file.strip_prefix(basename).and_then(|r| r.strip_prefix('.')) else {
+        return false;
+    };
+    let Some((hash, tail)) = rest.split_once('.') else {
+        return false;
+    };
+    hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && (tail.ends_with(".sol") || tail.ends_with(".sol.tmp"))
+}
+
+/// The old movie-keyed saves `basename` was seen reading (its `.solmap`), that
+/// are still in `listing` (the games folder).
+fn recorded_legacy_saves(basename: &str, listing: &[std::string::String]) -> std::vec::Vec<std::string::String> {
+    let map = std::format!("{}/{}.solmap", primary_root(), basename);
+    let Some(bytes) = crate::sources::gamezip::read_file_bounded(&map, 64 * 1024) else {
+        return std::vec::Vec::new();
+    };
+    std::string::String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\') && listing.iter().any(|f| f == n))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether the game `basename` has a save in the games folder. The folder is
+/// listed once for the options panel, not once a frame: again for another
+/// game, or once the panel was gone for a moment (a game played meanwhile may
+/// have saved, an erase has just removed it).
+static SAVE_SCAN: std::sync::Mutex<Option<(std::string::String, bool, u64)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn game_has_save(basename: &str) -> bool {
+    let now = unsafe { ruffle_tick_now() };
+    let fresh = unsafe { ruffle_tick_freq() } / 2;
+    if let Ok(mut g) = SAVE_SCAN.lock() {
+        if let Some((b, has, last)) = g.as_mut() {
+            if b == basename && now.saturating_sub(*last) < fresh {
+                *last = now;
+                return *has;
+            }
+        }
+        let listing = list_files_top(&primary_root());
+        let has = listing.iter().any(|f| is_game_save_file(f, basename))
+            || !recorded_legacy_saves(basename, &listing).is_empty();
+        *g = Some((basename.to_string(), has, now));
+        return has;
+    }
+    false
+}
+
+/// Erase the save of game `game_idx` from the card: its own files
+/// (`is_game_save_file`) and the old ones it was seen reading (`.solmap`,
+/// with the map itself). The game, its controls, its cover and its settings
+/// stay. Two games sharing a file name (folders, #68) share these files too:
+/// it is one save, and it goes for both. The old recorded ones stay in that
+/// case, as on delete (`delete_game`), since the map mixes both games' lists.
+/// Returns how many files went.
+fn erase_game_save(s: &mut State, game_idx: usize) -> usize {
+    let Some(entry) = s.entries.get(game_idx).cloned() else {
+        return 0;
+    };
+    let root = primary_root();
+    let listing = list_files_top(&root);
+    let twins = twin_basename_exists(&s.entries, &entry.basename, &entry.path);
+    let mut files: std::vec::Vec<std::string::String> =
+        listing.iter().filter(|f| is_game_save_file(f, &entry.basename)).cloned().collect();
+    if !twins {
+        files.extend(recorded_legacy_saves(&entry.basename, &listing));
+        let map = std::format!("{}.solmap", entry.basename);
+        if listing.iter().any(|f| *f == map) {
+            files.push(map);
+        }
+    }
+    let mut erased = 0;
+    for name in &files {
+        let path = std::format!("{}/{}", root, name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => erased += 1,
+            Err(e) => log(&std::format!("library: save {} not erased: {}\n", path, e)),
+        }
+    }
+    crate::sd::commit();
+    // The panel shows the row as it is now.
+    if let Ok(mut g) = SAVE_SCAN.lock() {
+        *g = None;
+    }
+    log(&std::format!("library: erased the save of {} ({} files of {})\n", entry.basename, erased, files.len()));
+    erased
+}
+
 /// Wipe the `.swf` + all matching sidecars / saves for a game, then
 /// remove the in-memory entry. Idempotent re-runs are harmless (delete
 /// of missing files is silently ignored by C++). The actual unlink work
@@ -12571,6 +12726,7 @@ fn touch_kind(screen: Screen) -> u32 {
         Screen::Settings { .. } => 100,
         Screen::BugPicker { .. } => 101,
         Screen::GamesDirPicker { .. } => 102,
+        Screen::WhatsNew { .. } => 103,
         // The keymap editor carries its sub-screen in the 70/80 bands: the pad
         // and its key picker share one window (one modal kind) but publish
         // different tables.
@@ -14339,7 +14495,7 @@ pub fn render(backend: &mut SwitchRenderBackend) {
             backend.set_ui_modal_scale(if modal_active { modal_scale } else { 1.0 });
             menu::draw(backend, now);
         }
-        Screen::Settings { .. } | Screen::GamesDirPicker { .. } | Screen::BugPicker { .. } => {
+        Screen::Settings { .. } | Screen::GamesDirPicker { .. } | Screen::BugPicker { .. } | Screen::WhatsNew { .. } => {
             // A navbar TAB, not a popup: the page, its column and its pane, or
             // a page opened inside the pane.
             let logo = LIBRARY.lock().ok().map(|s| (s.banner_tex, s.banner_w, s.banner_h)).unwrap_or_default();
@@ -14419,6 +14575,7 @@ pub fn render(backend: &mut SwitchRenderBackend) {
         | Screen::RevertPreview { .. }
         | Screen::ProfileShareConfirm { .. }
         | Screen::DeleteConfirm { .. }
+        | Screen::EraseSaveConfirm { .. }
         | Screen::CoverPicker { .. } => {
             options_panel::draw_options_family(backend, screen, now, anim_origin, family_slide, family_kind);
         }

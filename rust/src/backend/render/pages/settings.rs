@@ -637,6 +637,14 @@ impl SwitchRenderBackend {
         top + NOTE_LH * lines.len() as f32
     }
 
+    /// The box at the foot of the pane, `lines` tall whatever its text, the
+    /// text shown from line `first` (`kit_help_box_scrolled`), for rows drawn
+    /// with no help of their own but its room kept (`settings_rows_with`).
+    /// Returns how many lines the whole text takes.
+    pub(crate) fn settings_long_help(&mut self, text: &str, lines: usize, first: usize) -> usize {
+        self.kit_help_box_scrolled(PANE_X, BODY_BOTTOM, PANE_W, text, lines, first)
+    }
+
     /// A line led by an icon (where something is, a link). Returns its foot.
     pub(crate) fn settings_note_icon(&mut self, top: f32, icon: Icon, text: &str, ink: u32) -> f32 {
         let cy = top + NOTE_LH * 0.5;
@@ -679,16 +687,34 @@ impl SwitchRenderBackend {
         glide_key: u32,
         help: &str,
     ) -> (std::vec::Vec<(f32, f32, f32, f32)>, super::super::kit::list::CtrlSegs) {
+        self.settings_rows_with(top, rows, sections, selection, glide_key, help, PANE_ROW_H, super::super::kit::pane::HELP_LINES)
+    }
+
+    /// `settings_rows` with rows `row_h` tall and a help box of `help_lines`
+    /// lines: a page that is mostly what its rows say (Quoi de neuf).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn settings_rows_with(
+        &mut self,
+        top: f32,
+        rows: &[Row],
+        sections: &[(usize, &str)],
+        selection: usize,
+        glide_key: u32,
+        help: &str,
+        row_h: f32,
+        help_lines: usize,
+    ) -> (std::vec::Vec<(f32, f32, f32, f32)>, super::super::kit::list::CtrlSegs) {
         let p = Pane {
             rows,
             sections,
             selection,
-            row_h: PANE_ROW_H,
+            row_h,
             glide_key,
             help,
             reserve_help: true,
             still: still(),
             focus_alpha: if selection < rows.len() { focus_alpha(glide_key) } else { 0.0 },
+            help_lines,
         };
         let (cells, segs, focus) = self.kit_pane_rows(&p, PANE_X, top, PANE_W, BODY_BOTTOM);
         if let Some(r) = focus {
