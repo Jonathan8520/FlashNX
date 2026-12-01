@@ -2,7 +2,9 @@
 
 Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://github.com/ruffle-rs/ruffle).
 
-## Unreleased
+## v2.1.2 (2026-12-02)
+
+FlashNX now works with a USB keyboard and mouse, lists every Flashpoint result, can erase a game's save, and draws 3D games faster and with their textures.
 
 ### Added
 
