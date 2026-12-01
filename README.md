@@ -57,7 +57,7 @@ Without signature patches, **hold R while opening any game from the HOME Menu**,
 - **1080p on a TV**: docked, games are drawn at the TV's resolution.
 - **Overclock AUTO** raises the CPU only while a game falls behind, and only if it helps.
 - **Gyroscope cursor**: aim like a Wii remote, or tilt the console like a tray with a marble on it.
-- **USB keyboard and mouse** on the dock: the keyboard is the game's, in the language set for it in the console's settings; the mouse moves the cursor and clicks.
+- **USB keyboard and mouse**, on the dock or through a USB-C adapter in handheld: the keyboard is the game's, in the language set for it in the console's settings; the mouse moves the cursor and clicks.
 - **9 languages**, picked from the console's language.
 - **Report a bug or send a suggestion** from Settings, with no account.
 
