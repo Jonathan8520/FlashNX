@@ -4321,6 +4321,12 @@ void main() {\n\
 /// pattern when repeating, so the wrapped value in [0, 1] spans the slot from
 /// one centre to the other: `inset + f * (1 - 2 * inset)`, inset = half a
 /// texel. t = 0 everywhere draws texel (0, 0), as Flash does.
+///
+/// `u_wrap_mode` + 4: the texture holds PREMULTIPLIED alpha (a standalone
+/// texture, like a bitmap too big for the atlas), unmultiplied after the
+/// sample so the colour transform and the straight-alpha blend of shape draws
+/// see what they expect, as `BITMAP_FRAG` does for its `u_premult`. Atlas slots
+/// hold straight alpha (`unpremultiply_in_place`).
 const SHAPE_BITMAP_FRAG: &[u8] = b"#version 330 core\n\
 in vec2 v_uv_local;\n\
 in vec3 v_uvt;\n\
@@ -4333,8 +4339,9 @@ uniform vec2 u_uv_inset;\n\
 uniform int u_wrap_mode;\n\
 uniform int u_crisp;\n\
 void main() {\n\
+    int wrap = u_wrap_mode & 3;\n\
     vec2 local;\n\
-    if (u_wrap_mode >= 2) {\n\
+    if (wrap >= 2) {\n\
         vec2 lp = (v_uvt.z != 0.0) ? v_uvt.xy / v_uvt.z : vec2(0.0);\n\
         if (u_crisp != 0) {\n\
             vec2 size = u_uv_remap.zw * vec2(textureSize(u_tex, 0));\n\
@@ -4344,7 +4351,7 @@ void main() {\n\
             t = seam + clamp((t - seam) / max(fwidth(t), vec2(1e-4)), -0.5, 0.5);\n\
             lp = (t - 0.5) / span;\n\
         }\n\
-        vec2 f = (u_wrap_mode == 3) ? fract(lp) : clamp(lp, 0.0, 1.0);\n\
+        vec2 f = (wrap == 3) ? fract(lp) : clamp(lp, 0.0, 1.0);\n\
         local = u_uv_inset + f * (1.0 - 2.0 * u_uv_inset);\n\
     } else {\n\
         vec2 lp = v_uv_local;\n\
@@ -4355,10 +4362,13 @@ void main() {\n\
             t = seam + clamp((t - seam) / max(fwidth(t), vec2(1e-4)), -0.5, 0.5);\n\
             lp = t / size;\n\
         }\n\
-        local = (u_wrap_mode == 1) ? fract(lp) : clamp(lp, u_uv_inset, 1.0 - u_uv_inset);\n\
+        local = (wrap == 1) ? fract(lp) : clamp(lp, u_uv_inset, 1.0 - u_uv_inset);\n\
     }\n\
     vec2 atlas_uv = u_uv_remap.xy + local * u_uv_remap.zw;\n\
     vec4 c = texture(u_tex, atlas_uv);\n\
+    if ((u_wrap_mode & 4) != 0 && c.a > 0.0) {\n\
+        c.rgb /= c.a;\n\
+    }\n\
     frag_color = clamp(c * u_mult + u_add, 0.0, 1.0);\n\
 }\n\0";
 
@@ -4391,12 +4401,22 @@ void main() {\n\
         // Linear: lp.x is already the gradient parameter.\n\
         t = lp.x;\n\
     } else {\n\
-        // Radial / focal: centre at (0.5, 0.5), radius 0.5 -> multiply by 2.\n\
-        vec2 d = lp.xy - vec2(0.5);\n\
-        t = length(d) * 2.0;\n\
+        // Radial / focal: centre at (0.5, 0.5), radius 0.5 -> uv in [-1, 1].\n\
+        vec2 uv = lp.xy * 2.0 - 1.0;\n\
         if (u_grad_kind == 2) {\n\
-            // Focal: very rough offset, good enough as a placeholder.\n\
-            t = clamp(t + u_grad_focal * d.x * 2.0, 0.0, 1.0);\n\
+            // Focal, as wgpu's gradient.wgsl `find_t`: t is the distance from\n\
+            // the focal point (f, 0) over the length of the ray from it to the\n\
+            // unit circle, so t = 0 at the focal point and 1 on the circle.\n\
+            vec2 d = vec2(u_grad_focal, 0.0) - uv;\n\
+            float l = length(d);\n\
+            if (l < 1e-6) {\n\
+                t = 0.0;\n\
+            } else {\n\
+                d = d / l;\n\
+                t = l / (sqrt(1.0 - u_grad_focal * u_grad_focal * d.y * d.y) + u_grad_focal * d.x);\n\
+            }\n\
+        } else {\n\
+            t = length(uv);\n\
         }\n\
     }\n\
     t = apply_spread(t, u_grad_spread);\n\
@@ -5878,6 +5898,53 @@ fn lerp_color(a: &Color, b: &Color, t: f32) -> Color {
         g: mix(a.g, b.g),
         b: mix(a.b, b.b),
         a: mix(a.a, b.a),
+    }
+}
+
+/// Whether the atlas entry points turn Ruffle's premultiplied pixels into the
+/// straight alpha atlas slots hold (`unpremultiply_in_place`); off from the
+/// `unpremult.off` marker, to compare.
+static ATLAS_UNPREMULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_atlas_unpremult(on: bool) {
+    ATLAS_UNPREMULT.store(on, Ordering::Relaxed);
+}
+
+/// `(255 << 16) / a`, rounded, for every alpha (0 unused).
+const INV_ALPHA: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut a = 1;
+    while a < 256 {
+        t[a] = ((255u32 << 16) + a as u32 / 2) / a as u32;
+        a += 1;
+    }
+    t
+};
+
+/// Premultiplied RGBA -> straight RGBA, in place.
+///
+/// Ruffle hands its bitmaps over PREMULTIPLIED (`BitmapFormat::Rgba`, see
+/// `ruffle_render::bitmap`), and atlas slots hold STRAIGHT alpha: every reader
+/// of the atlas expects it (`BITMAP_FRAG` with `u_premult` 0, the shape-bitmap
+/// shader, the readback in `resolve_sync_handle`, the seeding of
+/// `render_offscreen`, and the results of `BitmapData.draw`, written there by
+/// `blit_unpremult`). The CPU entry points, `pack_into_atlas` and `hold_upload`
+/// to an atlas, stored Ruffle's bytes as they came: a translucent pixel was
+/// multiplied by its alpha twice, and a BitmapData of red at alpha 0x80 came out
+/// (191, 127, 127) over white where Flash Player 32 gives (255, 127, 127)
+/// (probe `draw_triangles_draw_order`, on the console, 2026-12-01). Opaque and
+/// fully transparent pixels are left as they are.
+fn unpremultiply_in_place(px: &mut [u8]) {
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3];
+        if a == 0 || a == 255 {
+            continue;
+        }
+        let inv = INV_ALPHA[a as usize];
+        for c in &mut p[..3] {
+            let v = (*c).min(a) as u32;
+            *c = ((v * inv + 0x8000) >> 16).min(255) as u8;
+        }
     }
 }
 
@@ -10610,6 +10677,7 @@ impl SwitchRenderBackend {
         uv_inset: &[f32; 2],
         is_repeating: bool,
         uvt: bool,
+        premult: bool,
         sampling: Sampling,
     ) {
         // Atlas texture parameters are STILL set once at atlas creation; no per-
@@ -10633,10 +10701,11 @@ impl SwitchRenderBackend {
         );
         // u_wrap_mode: 0 = clamp (default for non-repeating fills),
         // 1 = fract (for tile/repeat fills like Mario 63 ground); + 2 when the
-        // bitmap is mapped by drawTriangles' uvtData (#158).
+        // bitmap is mapped by drawTriangles' uvtData (#158); + 4 when the
+        // texture holds premultiplied alpha (a standalone one).
         self.gl_state.set_wrap_mode(
             self.shape_bitmap_prog.u_wrap_mode,
-            i32::from(is_repeating) + if uvt { 2 } else { 0 },
+            i32::from(is_repeating) + if uvt { 2 } else { 0 } + if premult { 4 } else { 0 },
         );
         unsafe {
             glUniformMatrix3fv(self.shape_bitmap_prog.u_world, 1, GL_FALSE, world.as_ptr());
@@ -10702,6 +10771,21 @@ impl SwitchRenderBackend {
             self.warn_once(b"pack_into_atlas: bitmap exceeds 2048 atlas, skipped (no crash)\n\0");
             return None;
         }
+        // Ruffle's pixels are premultiplied, the slot holds straight alpha
+        // (`unpremultiply_in_place`). A copy, and only when some pixel is
+        // translucent: the caller may still need its premultiplied bytes for a
+        // standalone texture if no atlas has room.
+        let straight: Vec<u8>;
+        let pixels = if ATLAS_UNPREMULT.load(Ordering::Relaxed)
+            && pixels.chunks_exact(4).any(|p| p[3] != 0 && p[3] != 255)
+        {
+            let mut copy = pixels.to_vec();
+            unpremultiply_in_place(&mut copy);
+            straight = copy;
+            &straight[..]
+        } else {
+            pixels
+        };
         for (idx, atlas) in self.atlases.iter_mut().enumerate() {
             if atlas.texture == 0 {
                 continue; // freed/dead slot — reused in the new-atlas path below
@@ -10884,6 +10968,12 @@ impl SwitchRenderBackend {
                 // promise GL is always fully backed.
                 data.resize(row_bytes * (row + 1), 0);
             }
+        }
+        // An atlas slot holds straight alpha, Ruffle's pixels are premultiplied
+        // (`unpremultiply_in_place`). A standalone texture keeps them as they
+        // are: that is its convention (`BITMAP_FRAG`, `u_premult` 1).
+        if texture == 0 && ATLAS_UNPREMULT.load(Ordering::Relaxed) {
+            unpremultiply_in_place(&mut data);
         }
         self.pending_upload = Some(PendingUpload {
             texture,
@@ -16504,7 +16594,9 @@ impl RenderBackend for SwitchRenderBackend {
                     GradientSpread::Reflect => 1,
                     GradientSpread::Repeat => 2,
                 };
-                *focal = f32::from(g.focal_point);
+                // Clamped as both upstream backends do: at +-1 the focal
+                // formula of GRADIENT_FRAG divides by zero along the axis.
+                *focal = f32::from(g.focal_point).clamp(-0.98, 0.98);
             }
             LIVE_GPU_DRAWS.fetch_add(1, Ordering::Relaxed);
             draws.push(gpu);
@@ -18435,6 +18527,9 @@ impl CommandHandler for SwitchRenderBackend {
                         uv_inset,
                         *is_repeating,
                         *uvt,
+                        // Standalone textures hold premultiplied alpha, as for
+                        // `render_bitmap`; atlas slots straight.
+                        standalone.is_some(),
                         self.sampling_for(*is_smoothed),
                     );
                 }

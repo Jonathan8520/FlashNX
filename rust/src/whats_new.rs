@@ -288,6 +288,31 @@ static RELEASES: &[Release] = &[
                 ],
             },
             Note {
+                kind: Kind::Fixed,
+                titles: [
+                    "Pictures and gradients as in Flash",
+                    "Images et dégradés comme dans Flash",
+                    "Imágenes y degradados como en Flash",
+                    "Изображения и градиенты как во Flash",
+                    "Bilder und Verläufe wie in Flash",
+                    "Immagini e sfumature come in Flash",
+                    "Imagens e degradês como no Flash",
+                    "图像和渐变与 Flash 一致",
+                    "Görüntüler ve geçişler Flash'taki gibi",
+                ],
+                texts: [
+                    "Half-transparent parts of pictures (soft edges, shadows, glows) were too dark, and off-centre gradients were shifted (Runouw's logo in Super Mario 63). Both now look as in Flash.",
+                    "Les parties translucides des images (bords adoucis, ombres, halos) sortaient trop sombres et les dégradés décentrés étaient décalés (logo de Runouw dans Super Mario 63). Tout s'affiche comme dans Flash.",
+                    "Las partes translúcidas de las imágenes (bordes suaves, sombras, halos) salían demasiado oscuras y los degradados descentrados se desplazaban (logo de Runouw en Super Mario 63). Ahora todo se ve como en Flash.",
+                    "Полупрозрачные части изображений (мягкие края, тени, свечение) были слишком тёмными, а смещённые градиенты сдвигались (логотип Runouw в Super Mario 63). Теперь всё как во Flash.",
+                    "Halbtransparente Bildteile (weiche Kanten, Schatten, Leuchten) waren zu dunkel, und versetzte Verläufe waren verschoben (Runouw-Logo in Super Mario 63). Jetzt sieht alles aus wie in Flash.",
+                    "Le parti semitrasparenti delle immagini (bordi sfumati, ombre, aloni) erano troppo scure e le sfumature decentrate erano spostate (logo di Runouw in Super Mario 63). Ora tutto appare come in Flash.",
+                    "As partes translúcidas das imagens (bordas suaves, sombras, brilhos) saíam escuras demais e os degradês descentralizados ficavam deslocados (logo da Runouw em Super Mario 63). Agora tudo aparece como no Flash.",
+                    "图像的半透明部分（柔和边缘、阴影、光晕）之前过暗，偏心渐变也会错位（《Super Mario 63》的 Runouw 标志）。现在都与 Flash 一致。",
+                    "Görüntülerin yarı saydam kısımları (yumuşak kenarlar, gölgeler, parlamalar) fazla koyuydu, kaydırılmış geçişler de kayıyordu (Super Mario 63'teki Runouw logosu). Artık hepsi Flash'taki gibi.",
+                ],
+            },
+            Note {
                 kind: Kind::Faster,
                 titles: [
                     "3D games draw faster",

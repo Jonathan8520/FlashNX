@@ -2163,6 +2163,13 @@ pub extern "C" fn ruffle_init() -> c_int {
     if !tri_uvt {
         log(b"shapes: uvt.off present -> drawTriangles' uvtData ignored\n\0");
     }
+    // `sdmc:/switch/FlashNX/unpremult.off`: Ruffle's premultiplied pixels go
+    // into the atlas as they come, as before (translucent bitmaps too dark).
+    let unpremult = !backend::render::marker_present("unpremult.off");
+    backend::render::set_atlas_unpremult(unpremult);
+    if !unpremult {
+        log(b"bitmaps: unpremult.off present -> atlas keeps premultiplied pixels\n\0");
+    }
     // `sdmc:/switch/FlashNX/fillfan.off`: a fill that is one convex polygon
     // of 3 or 4 corners goes through Lyon again, as upstream.
     let fill_fan = !backend::render::marker_present("fillfan.off");

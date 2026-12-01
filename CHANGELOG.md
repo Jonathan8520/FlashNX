@@ -21,6 +21,8 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 ### Fixed
 
 - **Textured 3D games show their textures** (#158). The triangles Flash draws can carry the coordinates that lay a picture on them, with perspective. FlashNX ignored them, so Police Car Drift's car and much of its scenery came out smeared white; they now show their paint, decals and buildings, as in Flash. Drawing a frame takes no longer for it.
+- **Translucent pictures are no longer too dark.** The half-transparent parts of a game's pictures (soft edges, shadows, glows, fades) came out darker than in Flash: FlashNX multiplied their colour by their transparency twice. Red at half transparency over white was brown instead of pink. A test against Flash Player 32 now gives the same colour on every way a picture reaches the screen.
+- **Gradients lit off-centre are drawn as in Flash.** A round gradient whose light is moved to one side was only roughly approximated, with the light on the wrong side: in Super Mario 63's intro, the green background behind Runouw's logo was shifted to the right and cut off. It now uses Ruffle's formula.
 - **G Sensor starts** (#157). Its lock asks the web page for its address through JavaScript, and with no answer it stopped on "this file cannot be played". FlashNX now gives a game's page address to that kind of request too. The lock still waits about 10 seconds on its own first, as it did in a browser.
 
 ## v2.1.1 (2026-11-19)
