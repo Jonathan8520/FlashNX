@@ -50,6 +50,8 @@ pub(crate) struct FpGrid<'a> {
     /// More of the list to come (`library::FpPaging`): the grid ends on
     /// waiting tiles, and the scrollbar measures the whole count.
     pub more: bool,
+    /// A next page is on its way: the header's progress turns.
+    pub loading_more: bool,
     /// False under a window or a reveal: no shared glide, no touch table.
     pub interactive: bool,
 }
@@ -73,21 +75,44 @@ impl SwitchRenderBackend {
         let u = crate::loc_ui::ui();
         let n = if g.state == FpState::Results { g.urls.len() } else { 0 };
         let q = super::importer::imp_quote(g.query);
+        // While the list is still coming a page at a time, the count says how
+        // much of it is here ("200 / 333 jeux"), with a bar of it after.
+        let total = g.count.max(n);
+        let partial = g.state == FpState::Results && g.more && total > n;
         let sub = match g.state {
             FpState::Loading => u.imp_fp_searching.replacen("{}", &q, 1),
-            FpState::Results => std::format!("{}  \u{00B7}  {}", q, crate::loc_ui::games(g.count.max(n))),
+            FpState::Results if partial => {
+                std::format!("{}  \u{00B7}  {} / {}", q, n, crate::loc_ui::games(total))
+            }
+            FpState::Results => std::format!("{}  \u{00B7}  {}", q, crate::loc_ui::games(total)),
             _ => q,
         };
         let badge_w = if n > 1 { self.imp_sort_badge(vw - crate::library::IMPORTER_MARGIN, 102.0, g.sort) + 24.0 } else { 0.0 };
-        let sub = self.kit_fit(&sub, size::LABEL + 1.0, vw - 2.0 * crate::library::IMPORTER_MARGIN - badge_w - 40.0);
+        let room = vw - 2.0 * crate::library::IMPORTER_MARGIN - badge_w - 40.0;
+        let sub = self.kit_fit(&sub, size::LABEL + 1.0, room);
         let logo = self.fp_logo();
         self.kit_page_header_logo(&[u.tab_import], lc.fp_title, Some(&sub), logo);
         let now = unsafe { ruffle_tick_now() };
+        let sw = self.kit_measure(&sub, size::LABEL + 1.0);
         if g.state == FpState::Loading {
             // Something moving beside "Recherche de « mario »…", so a slow
             // search does not look like a frozen page.
-            let sw = self.kit_measure(&sub, size::LABEL + 1.0);
             self.draw_spinner(crate::library::IMPORTER_MARGIN + sw + 24.0, 102.0, 8.0, now);
+        } else if partial {
+            const BAR_W: f32 = 120.0;
+            let bx = crate::library::IMPORTER_MARGIN + sw + 20.0;
+            // Only where it fits before the sort badge: the count says it all
+            // the same.
+            if bx + BAR_W + 32.0 <= crate::library::IMPORTER_MARGIN + room + 40.0 {
+                let frac = (n as f32 / total as f32).clamp(0.0, 1.0);
+                self.kit_rrect(bx, 100.0, BAR_W, 4.0, 2.0, col::LINE);
+                self.kit_rrect(bx, 100.0, (BAR_W * frac).max(4.0), 4.0, 2.0, col::GOLD);
+                if g.loading_more {
+                    self.draw_spinner(bx + BAR_W + 18.0, 102.0, 7.0, now);
+                }
+            } else if g.loading_more {
+                self.draw_spinner(crate::library::IMPORTER_MARGIN + sw + 24.0, 102.0, 8.0, now);
+            }
         }
         // No tiles to tap but on a page of results: the last page's table must
         // not stay live under a finger (a stale hit would select a game that is

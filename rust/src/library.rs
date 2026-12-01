@@ -12960,9 +12960,11 @@ fn draw_fp_page(backend: &mut SwitchRenderBackend, selection: usize, scroll: usi
         let count = if more { s.fp_total.max(c.len()) } else { c.len() };
         let sort = remote_sort_phrase(SORT_TARGET_FP, s.fp_sort.0, s.fp_sort.1);
         let filter_on = s.fp_content_filter || on_shelf_page(&s);
-        (titles, devs, years, urls, installed, state, s.cover_msg.clone(), s.fp_query.clone(), filter_on, on_shelf_page(&s), sort, count, more)
+        (titles, devs, years, urls, installed, state, s.cover_msg.clone(), s.fp_query.clone(), filter_on, on_shelf_page(&s), sort, count, more, s.fp_more)
     });
-    let Some((titles, devs, years, urls, installed, state, msg, query, filter_on, shelf_page, sort, count, more)) = snap else { return };
+    let Some((titles, devs, years, urls, installed, state, msg, query, filter_on, shelf_page, sort, count, more, loading_more)) = snap else {
+        return;
+    };
     let t: std::vec::Vec<&str> = titles.iter().map(|x| x.as_str()).collect();
     let d: std::vec::Vec<&str> = devs.iter().map(|x| x.as_str()).collect();
     let y: std::vec::Vec<&str> = years.iter().map(|x| x.as_str()).collect();
@@ -12983,6 +12985,7 @@ fn draw_fp_page(backend: &mut SwitchRenderBackend, selection: usize, scroll: usi
         sort,
         count,
         more,
+        loading_more,
         interactive,
     });
 }
