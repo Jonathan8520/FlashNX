@@ -2148,11 +2148,27 @@ pub extern "C" fn ruffle_init() -> c_int {
         log(b"text: ftebase.off present -> FTE lines drawn from their top\n\0");
     }
     // `sdmc:/switch/FlashNX/tridirect.off`: the triangles of drawTriangles go
-    // through Lyon's tessellation again, as upstream (#158).
+    // through Lyon's tessellation again and their uvtData is ignored, as
+    // upstream (#158).
     let tri_direct = !backend::render::marker_present("tridirect.off");
     ruffle_core::set_triangles_direct(tri_direct);
     if !tri_direct {
-        log(b"shapes: tridirect.off present -> drawTriangles tessellated by Lyon\n\0");
+        log(b"shapes: tridirect.off present -> drawTriangles tessellated by Lyon, uvtData ignored\n\0");
+    }
+    // `sdmc:/switch/FlashNX/uvt.off`: drawTriangles' uvtData is ignored, the
+    // bitmap's matrix maps it, as before #158 (the car of Police Car Drift
+    // white again), to compare.
+    let tri_uvt = !backend::render::marker_present("uvt.off");
+    ruffle_core::set_triangles_uvt(tri_uvt);
+    if !tri_uvt {
+        log(b"shapes: uvt.off present -> drawTriangles' uvtData ignored\n\0");
+    }
+    // `sdmc:/switch/FlashNX/fillfan.off`: a fill that is one convex polygon
+    // of 3 or 4 corners goes through Lyon again, as upstream.
+    let fill_fan = !backend::render::marker_present("fillfan.off");
+    ruffle_render::tessellator::set_simple_fills_direct(fill_fan);
+    if !fill_fan {
+        log(b"shapes: fillfan.off present -> every fill tessellated by Lyon\n\0");
     }
     // `sdmc:/switch/FlashNX/spritecull.off`: a sprite's drawing is drawn even
     // when it cannot reach the screen, as upstream (#139).
@@ -2927,9 +2943,14 @@ pub(crate) static AB_REGIME: core::sync::atomic::AtomicU64 = core::sync::atomic:
 pub extern "C" fn ruffle_ab_regime(regime: i32) {
     use core::sync::atomic::Ordering::Relaxed;
     AB_REGIME.store((regime != 0) as u64, Relaxed);
-    // 2026-10-30: the copies of callees with calls, script globals or
-    // properties by name, or of 41 to 64 ops (`set_jit_inline_wide`), make
-    // the call in window 0 (#139). Measured before with this switch:
+    // 2026-12-01: a shape's draws written to the arenas in one region and one
+    // map each (`set_batch_upload`) make the call in window 0 (3D Mario
+    // Racing). Measured before with this switch: fills of one convex polygon
+    // of 3 or 4 corners cut without Lyon (`set_simple_fills_direct`, render
+    // 18.1 -> 15.0 ms on 3D Mario Racing), drawTriangles' uvtData
+    // (`set_triangles_uvt`, render 6.7 / 6.5 ms on Police Car Drift: free),
+    // the copies of callees with calls, script globals or properties by name,
+    // or of 41 to 64 ops (`set_jit_inline_wide`, #139),
     // off-screen sprites left out whole (`set_leaf_cull`, -0.6 ms of render
     // on Happy Wheels), the callee's flags read once (`set_jit_call_meta`,
     // nothing measurable, taken out), small callees copied into
@@ -2942,7 +2963,7 @@ pub extern "C" fn ruffle_ab_regime(regime: i32) {
     // the AVM2 JIT (`set_jit`, -17.5 ms a frame on Fireboy 2), direct calls
     // between compiled methods (`set_jit_direct_calls`, -3.3 ms), the cheaper
     // call path (`set_fast_calls`, -2.8 ms).
-    ruffle_core::set_jit_inline_wide(regime != 0);
+    backend::render::set_batch_upload(regime != 0);
     // Only this build calls here: keep the JIT's op address map, written to
     // the card when the game ends (`ruffle_shutdown`), so the profile can
     // name the ops behind its samples in compiled code.

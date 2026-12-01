@@ -8198,23 +8198,165 @@ index 16b2c8f84..703cff22e 100644
      rectangle: Rectangle<Twips>,
  ) -> Result<Value<'gc>, Error<'gc>> {
 diff --git a/core/src/avm2/globals/flash/display/graphics.rs b/core/src/avm2/globals/flash/display/graphics.rs
-index 95cc417d3..79652fc8d 100644
+index 95cc417d3..5592c2611 100644
 --- a/core/src/avm2/globals/flash/display/graphics.rs
 +++ b/core/src/avm2/globals/flash/display/graphics.rs
-@@ -1258,11 +1258,8 @@ fn draw_triangle_internal((a, b, c): Triangle, drawing: &mut Drawing, culling: T
-         return;
-     }
- 
--    drawing.draw_command(DrawCommand::MoveTo(a));
--
--    drawing.draw_command(DrawCommand::LineTo(b));
--    drawing.draw_command(DrawCommand::LineTo(c));
--    drawing.draw_command(DrawCommand::LineTo(a));
-+    // FlashNX: the same four commands, noted as a triangle (#158).
-+    drawing.draw_triangle(a, b, c);
+@@ -1121,6 +1121,13 @@ fn draw_triangles_internal<'gc>(
+     uvt_data: Option<&Object<'gc>>,
+     culling: TriangleCulling,
+ ) -> Result<(), Error<'gc>> {
++    // FlashNX (#158): every triangle drawn on its own and textured by its
++    // uvtData (`Drawing::draw_triangles`), the arguments checked in the order
++    // Flash Player 32 checks them (probes in the review of ruffle#24254).
++    if crate::drawing::triangles_direct() {
++        return draw_triangles_direct(activation, drawing, vertices, indices, uvt_data, culling);
++    }
++
+     // FIXME Triangles should be drawn using non-zero winding rule.
+     //   When fixed, update output.expected.png of avm2/graphics_draw_triangles.
+     avm2_stub_method!(
+@@ -1265,6 +1272,141 @@ fn draw_triangle_internal((a, b, c): Triangle, drawing: &mut Drawing, culling: T
+     drawing.draw_command(DrawCommand::LineTo(a));
  }
  
++/// FlashNX (#158): `drawTriangles` as Flash Player 32 does it, after
++/// ruffle#24254 and its review. No vertex: nothing at all. Then #2004 for an
++/// odd number of coordinates, for uvtData that is not two or three numbers a
++/// vertex (checked even with no index), and for indices that are not whole
++/// triples; the indices stop at the first triple out of range (upstream).
++/// Every vertex is kept for the bounds, culled or unused ones too.
++fn draw_triangles_direct<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    drawing: &mut Drawing,
++    vertices: &Object<'gc>,
++    indices: Option<&Object<'gc>>,
++    uvt_data: Option<&Object<'gc>>,
++    culling: TriangleCulling,
++) -> Result<(), Error<'gc>> {
++    fn number(value: &Value<'_>) -> f64 {
++        value.try_as_f64().unwrap_or(0.0)
++    }
++
++    let vertices = vertices
++        .as_vector_storage()
++        .expect("vertices is not a Vector");
++    let coordinates = vertices.storage();
++    if coordinates.is_empty() {
++        return Ok(());
++    }
++    if !coordinates.len().is_multiple_of(2) {
++        return Err(make_error_2004(activation, Error2004Type::ArgumentError));
++    }
++    let num_vertices = coordinates.len() / 2;
++
++    let texture_coords = match uvt_data {
++        Some(uvt_data) => {
++            let uvt_data = uvt_data
++                .as_vector_storage()
++                .expect("uvtData is not a Vector");
++            match texture_coords_of(uvt_data.storage(), num_vertices) {
++                Some(coords) => Some(coords),
++                None => return Err(make_error_2004(activation, Error2004Type::ArgumentError)),
++            }
++        }
++        None => None,
++    };
++
++    let points: Vec<Point<Twips>> = coordinates
++        .chunks_exact(2)
++        .map(|xy| Point::new(Twips::from_pixels(number(&xy[0])), Twips::from_pixels(number(&xy[1]))))
++        .collect();
++
++    let mut triangles: Vec<u32> = match indices {
++        Some(indices) => {
++            let indices = indices
++                .as_vector_storage()
++                .expect("indices is not a Vector");
++            let indices = indices.storage();
++            if !indices.len().is_multiple_of(3) {
++                return Err(make_error_2004(activation, Error2004Type::ArgumentError));
++            }
++            let index = |value: &Value<'_>| match value {
++                Value::Integer(i) => *i as u32,
++                other => other.try_as_f64().map_or(u32::MAX, |n| n as i64 as u32),
++            };
++            let mut out = Vec::with_capacity(indices.len());
++            for triple in indices.chunks_exact(3) {
++                let triple = [index(&triple[0]), index(&triple[1]), index(&triple[2])];
++                if triple.iter().any(|&i| i as usize >= num_vertices) {
++                    break;
++                }
++                out.extend(triple);
++            }
++            out
++        }
++        None => {
++            if !num_vertices.is_multiple_of(3) {
++                return Err(make_error_2004(activation, Error2004Type::ArgumentError));
++            }
++            (0..num_vertices as u32).collect()
++        }
++    };
++
++    if !matches!(culling, TriangleCulling::None) {
++        let kept: Vec<u32> = triangles
++            .chunks_exact(3)
++            .filter(|t| {
++                let point = |i: u32| points[i as usize];
++                !culling.cull((point(t[0]), point(t[1]), point(t[2])))
++            })
++            .flatten()
++            .copied()
++            .collect();
++        triangles = kept;
++    }
++
++    let texture_coords = texture_coords.filter(|_| crate::drawing::triangles_uvt());
++    drawing.draw_triangles(points, triangles, texture_coords);
++    Ok(())
++}
++
++/// uvtData as `(u * t, v * t, t)` a vertex, the form the GPU interpolates
++/// for a perspective-correct texture: two numbers a vertex (t = 1) or three.
++/// `None` for any other length. A value that is not finite counts as 0, as
++/// Flash reads a NaN u (the review's `draw_triangles_uvt_bad_t`).
++fn texture_coords_of(values: &[Value<'_>], num_vertices: usize) -> Option<Vec<[f32; 3]>> {
++    fn finite(value: &Value<'_>) -> f64 {
++        value.try_as_f64().filter(|n| n.is_finite()).unwrap_or(0.0)
++    }
++    fn f32_of(n: f64) -> f32 {
++        let n = n as f32;
++        if n.is_finite() { n } else { 0.0 }
++    }
++    if values.len() == num_vertices * 2 {
++        Some(
++            values
++                .chunks_exact(2)
++                .map(|uv| [f32_of(finite(&uv[0])), f32_of(finite(&uv[1])), 1.0])
++                .collect(),
++        )
++    } else if values.len() == num_vertices * 3 {
++        Some(
++            values
++                .chunks_exact(3)
++                .map(|uvt| {
++                    let t = f32_of(finite(&uvt[2])) as f64;
++                    [
++                        f32_of(finite(&uvt[0]) * t),
++                        f32_of(finite(&uvt[1]) * t),
++                        t as f32,
++                    ]
++                })
++                .collect(),
++        )
++    } else {
++        None
++    }
++}
++
  /// Implements `Graphics.drawGraphicsData`
+ pub fn draw_graphics_data<'gc>(
+     activation: &mut Activation<'_, 'gc>,
 diff --git a/core/src/avm2/globals/flash/display/loader.rs b/core/src/avm2/globals/flash/display/loader.rs
 index 20ed31f55..4f5ece21d 100644
 --- a/core/src/avm2/globals/flash/display/loader.rs
@@ -14219,10 +14361,10 @@ index 7c7047526..45fe4f773 100644
          context: &mut UpdateContext<'gc>,
          swf: Arc<SwfMovie>,
 diff --git a/core/src/drawing.rs b/core/src/drawing.rs
-index 6a87ca93d..891536831 100644
+index 6a87ca93d..e45b30064 100644
 --- a/core/src/drawing.rs
 +++ b/core/src/drawing.rs
-@@ -1,18 +1,72 @@
+@@ -1,18 +1,90 @@
  use crate::context::RenderContext;
 +use crate::tessellation_cache::{TessellationCache, render_scale};
  use ruffle_render::backend::{RenderBackend, ShapeHandle};
@@ -14248,13 +14390,31 @@ index 6a87ca93d..891536831 100644
 +    SPRITE_CULL.store(enabled, Ordering::Relaxed);
 +}
 +
-+/// FlashNX: a fill made only of `Graphics.drawTriangles` triangles is drawn
-+/// as those triangles (`FillRule::Triangles`), not tessellated by Lyon;
-+/// `tridirect.off` turns it off (FlashNX #158).
++/// FlashNX: the triangles of `Graphics.drawTriangles` are kept as triangles
++/// (`DrawingPath::Triangles`, textured by their uvtData) and go to the GPU as
++/// they are; `tridirect.off` turns it off, back to upstream (each triangle a
++/// path in the fill, tessellated by Lyon, uvtData ignored) (FlashNX #158).
 +static TRIANGLES_DIRECT: AtomicBool = AtomicBool::new(true);
 +
 +pub fn set_triangles_direct(enabled: bool) {
 +    TRIANGLES_DIRECT.store(enabled, Ordering::Relaxed);
++}
++
++pub fn triangles_direct() -> bool {
++    TRIANGLES_DIRECT.load(Ordering::Relaxed)
++}
++
++/// FlashNX: whether the uvtData of `drawTriangles` maps the bitmap (#158);
++/// off from FlashNX's `uvt.off` marker, to compare: the bitmap's matrix maps
++/// it then, as before.
++static TRIANGLES_UVT: AtomicBool = AtomicBool::new(true);
++
++pub fn set_triangles_uvt(enabled: bool) {
++    TRIANGLES_UVT.store(enabled, Ordering::Relaxed);
++}
++
++pub fn triangles_uvt() -> bool {
++    TRIANGLES_UVT.load(Ordering::Relaxed)
 +}
 +
 +/// FlashNX: whether a sprite with nothing to draw but an off-screen drawing
@@ -14296,7 +14456,7 @@ index 6a87ca93d..891536831 100644
      paths: Vec<DrawingPath>,
      bitmaps: Vec<BitmapInfo>,
      current_fill: Option<DrawingFill>,
-@@ -35,8 +89,10 @@ impl Drawing {
+@@ -35,8 +107,10 @@ impl Drawing {
      pub fn new() -> Self {
          Self {
              render_handle: OnceCell::new(),
@@ -14307,7 +14467,7 @@ index 6a87ca93d..891536831 100644
              paths: Vec::new(),
              bitmaps: Vec::new(),
              current_fill: None,
-@@ -52,8 +108,10 @@ impl Drawing {
+@@ -52,8 +126,10 @@ impl Drawing {
      pub fn from_swf_shape(shape: &swf::Shape) -> Self {
          let mut this = Self {
              render_handle: OnceCell::new(),
@@ -14318,7 +14478,16 @@ index 6a87ca93d..891536831 100644
              paths: Vec::new(),
              bitmaps: Vec::new(),
              current_fill: None,
-@@ -107,6 +165,7 @@ impl Drawing {
+@@ -98,6 +174,8 @@ impl Drawing {
+ 
+                     this.set_fill_style(None);
+                 }
++                // Only `Graphics.drawTriangles` makes these.
++                DrawPath::Triangles { .. } => {}
+             }
+         }
+ 
+@@ -107,6 +185,7 @@ impl Drawing {
      fn mark_dirty(&mut self) {
          self.is_empty = false;
          self.render_handle.take();
@@ -14326,16 +14495,7 @@ index 6a87ca93d..891536831 100644
      }
  
      /// Set fill style and reset fill rule to default.
-@@ -143,6 +202,8 @@ impl Drawing {
-                 style,
-                 rule: rule.unwrap_or(self.default_winding_rule),
-                 commands: vec![DrawCommand::MoveTo(self.cursor)],
-+                only_triangles: true,
-+                has_triangles: false,
-             });
-         }
-         self.fill_start = self.cursor;
-@@ -157,12 +218,14 @@ impl Drawing {
+@@ -157,12 +236,14 @@ impl Drawing {
          self.bitmaps.clear();
          self.edge_bounds = Default::default();
          self.shape_bounds = Default::default();
@@ -14350,7 +14510,7 @@ index 6a87ca93d..891536831 100644
      }
  
      pub fn set_line_style(&mut self, style: Option<LineStyle>) {
-@@ -175,6 +238,9 @@ impl Drawing {
+@@ -175,6 +256,9 @@ impl Drawing {
              }
          }
          if let Some(style) = style {
@@ -14360,41 +14520,100 @@ index 6a87ca93d..891536831 100644
              self.current_line = Some(DrawingLine {
                  style,
                  commands: vec![DrawCommand::MoveTo(self.cursor)],
-@@ -204,6 +270,11 @@ impl Drawing {
-         // Add command to current fill.
-         if let Some(fill) = &mut self.current_fill {
-             fill.commands.push(command.clone());
-+            // FlashNX: anything but a move that is not one of `draw_triangle`'s
-+            // (which restores the flag) makes it an ordinary fill.
-+            if add_to_bounds {
-+                fill.only_triangles = false;
-+            }
-         }
-         // Add command to current line.
-         let stroke_width = if let Some(line) = &mut self.current_line {
-@@ -233,6 +304,21 @@ impl Drawing {
+@@ -233,6 +317,92 @@ impl Drawing {
          self.mark_dirty()
      }
  
-+    /// FlashNX: one triangle of `Graphics.drawTriangles` (the same four
-+    /// commands it always added), noted on the fill: a fill made of nothing
-+    /// else is drawn as its triangles (`FillRule::Triangles`).
-+    pub fn draw_triangle(&mut self, a: Point<Twips>, b: Point<Twips>, c: Point<Twips>) {
-+        let only = self.current_fill.as_ref().map(|fill| fill.only_triangles);
-+        self.draw_command(DrawCommand::MoveTo(a));
-+        self.draw_command(DrawCommand::LineTo(b));
-+        self.draw_command(DrawCommand::LineTo(c));
-+        self.draw_command(DrawCommand::LineTo(a));
-+        if let (Some(fill), Some(only)) = (&mut self.current_fill, only) {
-+            fill.only_triangles = only;
-+            fill.has_triangles = true;
++    /// FlashNX (#158, after ruffle#24254 and the Flash Player 32 probes of its
++    /// review): `Graphics.drawTriangles`. `indices` index `vertices` three by
++    /// three, culled triangles already left out; `texture_coords`, parallel to
++    /// `vertices`, are the uvtData as `(u * t, v * t, t)`.
++    ///
++    /// Flash draws every triangle on its own (two that overlap are both
++    /// drawn), so they are kept as triangles and go to the GPU as they are,
++    /// not through Lyon, which cut hundreds of triangles a frame back into
++    /// triangles (Police Car Drift: 10 ms of an 80 ms frame). What Flash does
++    /// around them, measured by those probes:
++    /// - the bounds take in every vertex, used or not, even with nothing drawn;
++    /// - the current line strokes the edges of every triangle drawn, and the
++    ///   pen does not move;
++    /// - a fill left open is closed and drawn before the triangles;
++    /// - uvtData with a solid or gradient fill draws nothing, strokes included;
++    ///   with a bitmap fill, it replaces the fill's matrix.
++    pub fn draw_triangles(
++        &mut self,
++        vertices: Vec<Point<Twips>>,
++        indices: Vec<u32>,
++        texture_coords: Option<Vec<[f32; 3]>>,
++    ) {
++        if vertices.is_empty() {
++            return;
++        }
++        let stroke_width = self.current_line.as_ref().map_or(Twips::ZERO, |l| l.style.width());
++        for &point in &vertices {
++            let at = DrawCommand::MoveTo(point);
++            self.shape_bounds = stretch_bounds(&self.shape_bounds, &at, stroke_width, point);
++            self.edge_bounds = stretch_bounds(&self.edge_bounds, &at, Twips::ZERO, point);
++        }
++        self.mark_dirty();
++
++        let style = self.current_fill.as_ref().map(|fill| fill.style.clone());
++        if texture_coords.is_some()
++            && style.as_ref().is_some_and(|s| !matches!(s, FillStyle::Bitmap { .. }))
++        {
++            return;
++        }
++
++        // A fill left open is closed and drawn first; the pen stays, and so
++        // does the point a later `endFill` closes to.
++        if let Some(fill) = &self.current_fill
++            && fill.commands.iter().any(|c| !matches!(c, DrawCommand::MoveTo(_)))
++        {
++            self.close_path();
++            let cursor = self.cursor;
++            if let Some(fill) = &mut self.current_fill {
++                let commands = std::mem::replace(&mut fill.commands, vec![DrawCommand::MoveTo(cursor)]);
++                let closed = DrawingFill {
++                    style: fill.style.clone(),
++                    rule: fill.rule,
++                    commands,
++                };
++                self.paths.push(DrawingPath::Fill(closed));
++            }
++            if let Some(line) = &mut self.current_line {
++                line.commands.push(DrawCommand::MoveTo(cursor));
++            }
++        }
++
++        if indices.is_empty() {
++            return;
++        }
++        if let Some(line) = &mut self.current_line {
++            for [a, b, c] in indices.as_chunks::<3>().0 {
++                let [a, b, c] = [vertices[*a as usize], vertices[*b as usize], vertices[*c as usize]];
++                line.commands.extend([
++                    DrawCommand::MoveTo(a),
++                    DrawCommand::LineTo(b),
++                    DrawCommand::LineTo(c),
++                    DrawCommand::LineTo(a),
++                ]);
++            }
++            line.commands.push(DrawCommand::MoveTo(self.cursor));
++        }
++        if let Some(style) = style {
++            self.paths.push(DrawingPath::Triangles {
++                style,
++                vertices,
++                indices,
++                texture_coords,
++            });
 +        }
 +    }
 +
      pub fn add_bitmap(&mut self, bitmap: BitmapInfo) -> u16 {
          let id = self.bitmaps.len() as u16;
          self.bitmaps.push(bitmap);
-@@ -245,84 +331,179 @@ impl Drawing {
+@@ -245,84 +415,192 @@ impl Drawing {
              return None;
          }
  
@@ -14456,7 +14675,7 @@ index 6a87ca93d..891536831 100644
 +                    paths.push(DrawPath::Fill {
 +                        style: &fill.style,
 +                        commands: fill.commands.to_owned(),
-+                        winding_rule: fill.path_rule(),
++                        winding_rule: fill.rule,
 +                    });
 +                }
 +                DrawingPath::Line(line) => {
@@ -14464,6 +14683,19 @@ index 6a87ca93d..891536831 100644
 +                        style: &line.style,
 +                        commands: line.commands.to_owned(),
 +                        is_closed: line.is_closed,
++                    });
++                }
++                DrawingPath::Triangles {
++                    style,
++                    vertices,
++                    indices,
++                    texture_coords,
++                } => {
++                    paths.push(DrawPath::Triangles {
++                        style,
++                        vertices: vertices.clone(),
++                        indices: indices.clone(),
++                        texture_coords: texture_coords.clone(),
 +                    });
 +                }
              }
@@ -14487,7 +14719,7 @@ index 6a87ca93d..891536831 100644
 +            paths.push(DrawPath::Fill {
 +                style: &fill.style,
 +                commands: fill.commands.to_owned(),
-+                winding_rule: fill.path_rule(),
++                winding_rule: fill.rule,
 +            })
 +        }
  
@@ -14553,7 +14785,7 @@ index 6a87ca93d..891536831 100644
 -                .render_shape(handle, context.transform_stack.transform());
 +        if self.is_empty {
 +            return;
-+        }
+         }
 +        let transform = context.transform_stack.transform();
 +        let scale = render_scale(&transform.matrix);
 +        let cached = self.scaled_handle.borrow_mut().find_near_and_touch(scale);
@@ -14619,7 +14851,7 @@ index 6a87ca93d..891536831 100644
 +    fn off_screen(&self, context: &RenderContext, m: [f64; 6]) -> Option<bool> {
 +        if !self.shape_bounds.is_valid() {
 +            return None;
-         }
++        }
 +        let stage = context.stage;
 +        let viewport = stage.viewport_matrix();
 +        let view = transformed_bounds(m64(&viewport), &stage.view_bounds());
@@ -14640,40 +14872,60 @@ index 6a87ca93d..891536831 100644
      }
  
      pub fn self_bounds(&self) -> Rectangle<Twips> {
-@@ -409,6 +590,7 @@ impl Drawing {
-             && self.cursor != self.fill_start
-         {
-             fill.commands.push(DrawCommand::LineTo(self.fill_start));
-+            fill.only_triangles = false;
-             if let Some(line) = &mut self.current_line {
-                 line.commands.push(DrawCommand::LineTo(self.fill_start));
+@@ -352,6 +630,21 @@ impl Drawing {
+                         return true;
+                     }
+                 }
++                DrawingPath::Triangles {
++                    vertices, indices, ..
++                } => {
++                    let hit = indices.as_chunks::<3>().0.iter().any(|[a, b, c]| {
++                        point_in_triangle(
++                            point,
++                            vertices[*a as usize],
++                            vertices[*b as usize],
++                            vertices[*c as usize],
++                        )
++                    });
++                    if hit {
++                        return true;
++                    }
++                }
              }
-@@ -434,6 +616,21 @@ struct DrawingFill {
-     style: FillStyle,
-     rule: FillRule,
-     commands: Vec<DrawCommand>,
-+    /// FlashNX: every command since the fill began came from `draw_triangle`.
-+    only_triangles: bool,
-+    has_triangles: bool,
+         }
+ 
+@@ -447,6 +740,63 @@ struct DrawingLine {
+ enum DrawingPath {
+     Fill(DrawingFill),
+     Line(DrawingLine),
++    /// FlashNX: `Graphics.drawTriangles` (see `Drawing::draw_triangles`).
++    Triangles {
++        style: FillStyle,
++        vertices: Vec<Point<Twips>>,
++        indices: Vec<u32>,
++        texture_coords: Option<Vec<[f32; 3]>>,
++    },
 +}
 +
-+impl DrawingFill {
-+    /// The rule the fill is tessellated with: its own, or `Triangles` for a
-+    /// fill of `drawTriangles` triangles alone.
-+    fn path_rule(&self) -> FillRule {
-+        if self.only_triangles && self.has_triangles && TRIANGLES_DIRECT.load(Ordering::Relaxed) {
-+            FillRule::Triangles
-+        } else {
-+            self.rule
-+        }
++/// Whether `point` is in the triangle `a b c`, edges included, whichever way
++/// it winds (ruffle#24254). A triangle with no area holds no point.
++fn point_in_triangle(point: Point<Twips>, a: Point<Twips>, b: Point<Twips>, c: Point<Twips>) -> bool {
++    fn cross(a: Point<Twips>, b: Point<Twips>, p: Point<Twips>) -> i128 {
++        let ab_x = i128::from(b.x.get()) - i128::from(a.x.get());
++        let ab_y = i128::from(b.y.get()) - i128::from(a.y.get());
++        let ap_x = i128::from(p.x.get()) - i128::from(a.x.get());
++        let ap_y = i128::from(p.y.get()) - i128::from(a.y.get());
++        ab_x * ap_y - ab_y * ap_x
 +    }
- }
- 
- #[derive(Debug, Clone)]
-@@ -449,6 +646,37 @@ enum DrawingPath {
-     Line(DrawingLine),
- }
- 
++    if cross(a, b, c) == 0 {
++        return false;
++    }
++    let (ab, bc, ca) = (cross(a, b, point), cross(b, c, point), cross(c, a, point));
++    let has_negative = ab < 0 || bc < 0 || ca < 0;
++    let has_positive = ab > 0 || bc > 0 || ca > 0;
++    !(has_negative && has_positive)
++}
++
 +/// `[a, b, c, d, tx, ty]` of `m` in f64 (twips for tx, ty).
 +fn m64(m: &Matrix) -> [f64; 6] {
 +    [m.a as f64, m.b as f64, m.c as f64, m.d as f64, m.tx.get() as f64, m.ty.get() as f64]
@@ -14703,11 +14955,123 @@ index 6a87ca93d..891536831 100644
 +        }
 +    }
 +    out
-+}
-+
+ }
+ 
  fn stretch_bounds(
-     bounds: &Rectangle<Twips>,
-     command: &DrawCommand,
+@@ -478,3 +828,113 @@ fn stretch_bounds(
+         )),
+     }
+ }
++
++/// FlashNX (#158): `Drawing::draw_triangles` against what Flash Player 32 does
++/// (the probes of ruffle#24254's review).
++#[cfg(test)]
++mod flashnx_triangle_tests {
++    use super::{DrawCommand, Drawing, DrawingPath, point_in_triangle};
++    use swf::{Color, FillStyle, LineStyle, Matrix, Point, Twips};
++
++    fn px(x: f64, y: f64) -> Point<Twips> {
++        Point::from_pixels(x, y)
++    }
++
++    fn quad() -> Vec<Point<Twips>> {
++        vec![px(0.0, 0.0), px(10.0, 0.0), px(0.0, 10.0), px(100.0, 100.0)]
++    }
++
++    fn triangles(drawing: &Drawing) -> usize {
++        drawing
++            .paths
++            .iter()
++            .filter(|p| matches!(p, DrawingPath::Triangles { .. }))
++            .count()
++    }
++
++    #[test]
++    fn point_in_triangle_either_way_round() {
++        let (a, b, c) = (px(0.0, 0.0), px(10.0, 0.0), px(0.0, 10.0));
++        assert!(point_in_triangle(px(2.0, 2.0), a, b, c));
++        assert!(point_in_triangle(px(2.0, 2.0), c, b, a));
++        assert!(point_in_triangle(px(5.0, 0.0), a, b, c));
++        assert!(!point_in_triangle(px(8.0, 8.0), a, b, c));
++        // No area, no point.
++        assert!(!point_in_triangle(px(1.0, 1.0), a, a, a));
++    }
++
++    #[test]
++    fn bounds_take_every_vertex_and_the_pen_stays() {
++        let mut drawing = Drawing::new();
++        drawing.set_fill_style(Some(FillStyle::Color(Color::RED)));
++        drawing.draw_command(DrawCommand::MoveTo(px(5.0, 5.0)));
++        drawing.draw_triangles(quad(), vec![0, 1, 2], None);
++        assert_eq!(drawing.cursor, px(5.0, 5.0));
++        assert_eq!(drawing.self_bounds().x_max, Twips::from_pixels(100.0));
++        assert_eq!(triangles(&drawing), 1);
++        let identity = ruffle_render::matrix::Matrix::default();
++        assert!(drawing.hit_test(px(2.0, 2.0), &identity));
++        assert!(!drawing.hit_test(px(50.0, 50.0), &identity));
++    }
++
++    #[test]
++    fn nothing_drawn_still_has_bounds() {
++        let mut drawing = Drawing::new();
++        drawing.draw_triangles(quad(), vec![0, 1, 2], None);
++        assert_eq!(triangles(&drawing), 0);
++        assert_eq!(drawing.self_bounds().y_max, Twips::from_pixels(100.0));
++    }
++
++    #[test]
++    fn uvt_with_a_solid_fill_draws_nothing_not_even_strokes() {
++        let mut drawing = Drawing::new();
++        drawing.set_line_style(Some(LineStyle::new().with_width(Twips::from_pixels(4.0))));
++        drawing.set_fill_style(Some(FillStyle::Color(Color::RED)));
++        let line_before = drawing.current_line.as_ref().unwrap().commands.len();
++        drawing.draw_triangles(quad(), vec![0, 1, 2], Some(vec![[0.0, 0.0, 1.0]; 4]));
++        assert_eq!(triangles(&drawing), 0);
++        assert_eq!(drawing.current_line.as_ref().unwrap().commands.len(), line_before);
++    }
++
++    #[test]
++    fn uvt_with_a_bitmap_fill_is_kept_and_strokes_follow_the_edges() {
++        let mut drawing = Drawing::new();
++        drawing.set_line_style(Some(LineStyle::new().with_width(Twips::from_pixels(4.0))));
++        drawing.set_fill_style(Some(FillStyle::Bitmap {
++            id: 0,
++            matrix: Matrix::IDENTITY,
++            is_smoothed: false,
++            is_repeating: false,
++        }));
++        drawing.draw_triangles(quad(), vec![0, 1, 2], Some(vec![[0.0, 0.0, 1.0]; 4]));
++        assert!(matches!(
++            drawing.paths.last(),
++            Some(DrawingPath::Triangles { texture_coords: Some(_), .. })
++        ));
++        let line = &drawing.current_line.as_ref().unwrap().commands;
++        // The three edges, then back to the pen.
++        assert!(matches!(line[line.len() - 5], DrawCommand::MoveTo(p) if p == px(0.0, 0.0)));
++        assert!(matches!(line[line.len() - 2], DrawCommand::LineTo(p) if p == px(0.0, 0.0)));
++        assert!(matches!(line[line.len() - 1], DrawCommand::MoveTo(p) if p == Point::ZERO));
++    }
++
++    #[test]
++    fn an_open_fill_is_closed_and_drawn_first() {
++        let mut drawing = Drawing::new();
++        drawing.set_fill_style(Some(FillStyle::Color(Color::RED)));
++        drawing.draw_command(DrawCommand::MoveTo(px(0.0, 0.0)));
++        drawing.draw_command(DrawCommand::LineTo(px(80.0, 0.0)));
++        drawing.draw_command(DrawCommand::LineTo(px(80.0, 80.0)));
++        drawing.draw_triangles(quad(), vec![0, 1, 2], None);
++        let n = drawing.paths.len();
++        assert!(matches!(&drawing.paths[n - 2], DrawingPath::Fill(fill)
++            if matches!(fill.commands.last(), Some(DrawCommand::LineTo(p)) if *p == px(0.0, 0.0))));
++        assert!(matches!(&drawing.paths[n - 1], DrawingPath::Triangles { .. }));
++        // The pen and the point a later endFill closes to are kept.
++        assert_eq!(drawing.cursor, px(80.0, 80.0));
++        assert_eq!(drawing.fill_start, px(0.0, 0.0));
++        let fill = &drawing.current_fill.as_ref().unwrap().commands;
++        assert_eq!(fill.len(), 1);
++        assert!(matches!(fill[0], DrawCommand::MoveTo(p) if p == px(80.0, 80.0)));
++    }
++}
 diff --git a/core/src/flashnx_as3prof.rs b/core/src/flashnx_as3prof.rs
 new file mode 100644
 index 000000000..0a3e04218
@@ -15664,7 +16028,7 @@ index 91bdb52df..d530d59b1 100644
  pub fn broadcast_frame_entered<'gc>(context: &mut UpdateContext<'gc>) {
      let enter_frame_evt = EventObject::bare_default_event(context, "enterFrame");
 diff --git a/core/src/lib.rs b/core/src/lib.rs
-index 6e5379213..f37ef1a79 100644
+index 6e5379213..acc343178 100644
 --- a/core/src/lib.rs
 +++ b/core/src/lib.rs
 @@ -4,6 +4,9 @@
@@ -15677,7 +16041,7 @@ index 6e5379213..f37ef1a79 100644
  
  #[macro_use]
  mod display_object;
-@@ -15,10 +18,48 @@ extern crate num_derive;
+@@ -15,10 +18,50 @@ extern crate num_derive;
  #[macro_use]
  mod avm1;
  mod avm2;
@@ -15721,12 +16085,14 @@ index 6e5379213..f37ef1a79 100644
 +};
 +pub use display_object::set_lazy_shapes;
 +pub use display_object::set_fte_baseline;
-+pub use drawing::{set_leaf_cull, set_sprite_cull, set_triangles_direct, take_sprite_cull_stats};
++pub use drawing::{
++    set_leaf_cull, set_sprite_cull, set_triangles_direct, set_triangles_uvt, take_sprite_cull_stats,
++};
 +pub use display_object::{set_full_frame_skip, set_stage_skip, take_enter_skipped, take_subtrees_skipped};
  pub mod context;
  pub mod context_menu;
  mod drawing;
-@@ -26,6 +67,10 @@ mod ecma_conversions;
+@@ -26,6 +69,10 @@ mod ecma_conversions;
  pub mod events;
  pub mod focus_tracker;
  pub mod font;
@@ -15737,7 +16103,7 @@ index 6e5379213..f37ef1a79 100644
  mod frame_lifecycle;
  mod html;
  mod input;
-@@ -63,6 +108,18 @@ pub use events::PlayerEvent;
+@@ -63,6 +110,18 @@ pub use events::PlayerEvent;
  pub use indexmap;
  pub use loader::LoadBehavior;
  pub use player::{Player, PlayerBuilder, PlayerMode, PlayerRuntime, StaticCallstack};
@@ -17353,6 +17719,20 @@ index a9dc61f16..08b0a93bf 100644
  
  /// The scale ratio threshold beyond which a graphic or a drawing will be retessellated.
  const RETESSELLATION_SCALE_THRESHOLD: f32 = 2.0;
+diff --git a/render/canvas/src/lib.rs b/render/canvas/src/lib.rs
+index 617b13d36..d55c071d0 100644
+--- a/render/canvas/src/lib.rs
++++ b/render/canvas/src/lib.rs
+@@ -1079,6 +1079,9 @@ fn swf_shape_to_canvas_commands(
+                     },
+                 });
+             }
++            // FlashNX (#158): drawTriangles triangles; this backend, which
++            // FlashNX does not build, leaves them out.
++            DrawPath::Triangles { .. } => {}
+         }
+     }
+ 
 diff --git a/render/src/backend.rs b/render/src/backend.rs
 index 80ecf0517..001395fb7 100644
 --- a/render/src/backend.rs
@@ -17379,146 +17759,604 @@ index 80ecf0517..001395fb7 100644
          &mut self,
          handle: &BitmapHandle,
 diff --git a/render/src/shape_utils.rs b/render/src/shape_utils.rs
-index abe2c31ae..5e1e1ad33 100644
+index abe2c31ae..36d79ad12 100644
 --- a/render/src/shape_utils.rs
 +++ b/render/src/shape_utils.rs
-@@ -11,6 +11,14 @@ const CUBIC_CURVE_TOLERANCE: f64 = 0.01;
- pub enum FillRule {
-     EvenOdd,
-     NonZero,
-+    /// FlashNX: the triangles of `Graphics.drawTriangles`, and nothing else.
-+    /// Flash draws each one on its own (no winding between them: two that
-+    /// overlap are both drawn), so the tessellator hands them to the GPU as
-+    /// they are instead of through Lyon, which cut hundreds of triangles a
-+    /// frame back into triangles (Police Car Drift, FlashNX #158: 10 ms of
-+    /// an 80 ms frame). `Drawing` gives this rule to a fill made only of
-+    /// `draw_triangle`s.
-+    Triangles,
+@@ -126,6 +126,17 @@ pub enum DrawPath<'a> {
+         commands: Vec<DrawCommand>,
+         winding_rule: FillRule,
+     },
++    /// FlashNX (#158, after ruffle#24254): the triangles of
++    /// `Graphics.drawTriangles`, each drawn on its own, as they are.
++    /// `indices` index `vertices` three by three.
++    Triangles {
++        style: &'a FillStyle,
++        vertices: Vec<swf::Point<Twips>>,
++        indices: Vec<u32>,
++        /// The uvtData, parallel to `vertices`, as `(u * t, v * t, t)`: with a
++        /// bitmap fill, they map the bitmap instead of the fill's matrix.
++        texture_coords: Option<Vec<[f32; 3]>>,
++    },
  }
  
- #[derive(Copy, Clone, PartialEq, Eq, Debug, Enum, Hash)]
-@@ -40,6 +48,9 @@ impl From<FillRule> for lyon::path::FillRule {
-         match rule {
-             FillRule::EvenOdd => lyon::path::FillRule::EvenOdd,
-             FillRule::NonZero => lyon::path::FillRule::NonZero,
-+            // Only reached when a path of `Triangles` is not one after all
-+            // (the tessellator falls back to Lyon): every triangle filled.
-+            FillRule::Triangles => lyon::path::FillRule::NonZero,
-         }
-     }
- }
-@@ -56,7 +67,8 @@ impl FillRule {
-     pub fn hit_test(self, winding_number: i32) -> bool {
-         match self {
-             Self::EvenOdd => winding_number & 0b1 != 0,
--            Self::NonZero => winding_number != 0,
-+            // FlashNX: a point in any of the triangles (#158).
-+            Self::NonZero | Self::Triangles => winding_number != 0,
-         }
-     }
- }
+ /// `DistilledShape` represents a ready-to-be-consumed collection of paths (both fills and strokes)
 diff --git a/render/src/tessellator.rs b/render/src/tessellator.rs
-index 55d6bc843..fa3c9167f 100644
+index 55d6bc843..360963f7d 100644
 --- a/render/src/tessellator.rs
 +++ b/render/src/tessellator.rs
-@@ -1,5 +1,5 @@
- use crate::bitmap::BitmapSource;
--use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, GradientType};
-+use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, FillRule, GradientType};
- use indexmap::IndexSet;
- use lyon::path::Path;
- use lyon::tessellation::{
-@@ -56,12 +56,31 @@ impl ShapeTessellator {
+@@ -7,6 +7,7 @@ use lyon::tessellation::{
+     geometry_builder::{BuffersBuilder, FillVertexConstructor, VertexBuffers},
+ };
+ use lyon::tessellation::{FillOptions, StrokeOptions};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use swf::GradientRecord;
+ use tracing::instrument;
+ 
+@@ -22,6 +23,72 @@ pub struct ShapeTessellator {
+ 
+ const TESSELLATION_EPSILON: f32 = 0.0000001;
+ 
++/// FlashNX: whether a fill that is one convex polygon of 3 or 4 corners is cut
++/// into triangles directly instead of by Lyon (`convex_polygon_of`); off from
++/// FlashNX's `fillfan.off` marker, to compare.
++static SIMPLE_FILLS_DIRECT: AtomicBool = AtomicBool::new(true);
++static SIMPLE_FILLS: AtomicU64 = AtomicU64::new(0);
++static LYON_FILLS: AtomicU64 = AtomicU64::new(0);
++
++pub fn set_simple_fills_direct(enabled: bool) {
++    SIMPLE_FILLS_DIRECT.store(enabled, Ordering::Relaxed);
++}
++
++/// Fills cut directly and fills tessellated by Lyon since the last call.
++pub fn take_fill_stats() -> (u64, u64) {
++    (
++        SIMPLE_FILLS.swap(0, Ordering::Relaxed),
++        LYON_FILLS.swap(0, Ordering::Relaxed),
++    )
++}
++
++/// FlashNX: the corners of a fill that is a single convex polygon of 3 or 4
++/// corners, in order, as `Drawing` records one (a move, then lines, the last
++/// one possibly back to the start, which closing the fill adds), with any
++/// moves before or after. `None` for anything else: a curve, a second
++/// sub-path, a corner repeated, no area, a concave or crossed quadrilateral.
++/// Such a polygon covers the same pixels under either winding rule, so its
++/// triangles are what Lyon would make of it.
++fn convex_polygon_of(commands: &[DrawCommand]) -> Option<([swf::Point<swf::Twips>; 5], usize)> {
++    let mut corners = [swf::Point::ZERO; 5];
++    let mut n = 0;
++    let mut ended = false;
++    for command in commands {
++        match command {
++            DrawCommand::MoveTo(p) if n <= 1 => {
++                corners[0] = *p;
++                n = 1;
++            }
++            DrawCommand::MoveTo(_) => ended = true,
++            DrawCommand::LineTo(p) if !ended && n >= 1 && n < 5 => {
++                corners[n] = *p;
++                n += 1;
++            }
++            _ => return None,
++        }
++    }
++    if n >= 2 && corners[n - 1] == corners[0] {
++        n -= 1;
++    }
++    if n != 3 && n != 4 {
++        return None;
++    }
++    let cross = |o: swf::Point<swf::Twips>, a: swf::Point<swf::Twips>, b: swf::Point<swf::Twips>| {
++        let (ax, ay) = (a.x.get() as i64 - o.x.get() as i64, a.y.get() as i64 - o.y.get() as i64);
++        let (bx, by) = (b.x.get() as i64 - o.x.get() as i64, b.y.get() as i64 - o.y.get() as i64);
++        ax * by - ay * bx
++    };
++    let mut sign = 0;
++    for i in 0..n {
++        let turn = cross(corners[i], corners[(i + 1) % n], corners[(i + 2) % n]).signum();
++        if turn == 0 || (sign != 0 && turn != sign) {
++            return None;
++        }
++        sign = turn;
++    }
++    Some((corners, n))
++}
++
+ impl ShapeTessellator {
+     pub fn new() -> Self {
+         Self {
+@@ -56,6 +123,55 @@ impl ShapeTessellator {
          self.lyon_mesh = VertexBuffers::new();
  
          for path in shape.paths {
-+            // FlashNX (#158): a fill of `drawTriangles` triangles alone goes to
-+            // the GPU as those triangles; `None` when it is not one after all,
-+            // and Lyon tessellates it as before.
-+            let direct = match &path {
-+                DrawPath::Fill {
-+                    winding_rule: FillRule::Triangles,
-+                    commands,
-+                    ..
-+                } => triangles_of(commands),
-+                _ => None,
-+            };
-             let (fill_style, lyon_path, next_is_stroke) = match &path {
-                 DrawPath::Fill {
-                     style,
-                     commands,
-                     winding_rule: _,
--                } => (*style, ruffle_path_to_lyon_path(commands, true), false),
-+                } => (
-+                    *style,
-+                    if direct.is_some() {
-+                        Path::new()
-+                    } else {
-+                        ruffle_path_to_lyon_path(commands, true)
-+                    },
-+                    false,
-+                ),
-                 DrawPath::Stroke {
-                     style,
-                     commands,
-@@ -160,6 +179,23 @@ impl ShapeTessellator {
-             }
-             self.is_stroke = next_is_stroke;
- 
-+            if let Some(triangles) = direct {
-+                let point = |p: swf::Point<swf::Twips>| Vertex {
-+                    x: p.x.to_pixels() as f32,
-+                    y: p.y.to_pixels() as f32,
-+                    color,
++            // FlashNX (#158): the triangles of `drawTriangles` go to the GPU as
++            // they are, not through Lyon.
++            if let DrawPath::Triangles {
++                style,
++                vertices,
++                indices,
++                texture_coords,
++            } = path
++            {
++                self.push_triangles(style, &vertices, &indices, texture_coords, bitmap_source);
++                continue;
++            }
++            // FlashNX: a fill that is one convex polygon of 3 or 4 corners (a 3D
++            // engine filling triangle after triangle with `lineTo`, like 3D Mario
++            // Racing's 1 500 a frame) is cut into triangles here, not by Lyon.
++            if let DrawPath::Fill { style, commands, .. } = &path
++                && SIMPLE_FILLS_DIRECT.load(Ordering::Relaxed)
++                && let Some((corners, n)) = convex_polygon_of(commands)
++            {
++                SIMPLE_FILLS.fetch_add(1, Ordering::Relaxed);
++                let Some((draw, color, needs_flush)) =
++                    self.draw_type_for_style(style, bitmap_source, false)
++                else {
++                    continue;
 +                };
-+                for [a, b, c] in triangles {
-+                    let base = self.lyon_mesh.vertices.len() as u32;
-+                    self.lyon_mesh.vertices.extend([point(a), point(b), point(c)]);
-+                    self.lyon_mesh.indices.extend([base, base + 1, base + 2]);
++                if needs_flush || self.is_stroke {
++                    self.flush_draw(DrawType::Color);
++                }
++                self.is_stroke = false;
++                let base = self.lyon_mesh.vertices.len() as u32;
++                self.lyon_mesh
++                    .vertices
++                    .extend(corners[..n].iter().map(|p| Vertex {
++                        x: p.x.to_pixels() as f32,
++                        y: p.y.to_pixels() as f32,
++                        color,
++                    }));
++                self.lyon_mesh.indices.extend([base, base + 1, base + 2]);
++                if n == 4 {
++                    self.lyon_mesh.indices.extend([base, base + 2, base + 3]);
 +                }
 +                if needs_flush {
 +                    self.flush_draw(draw);
 +                }
 +                continue;
 +            }
-+
-             let mut buffers_builder =
-                 BuffersBuilder::new(&mut self.lyon_mesh, RuffleVertexCtor { color });
-             let result = match path {
-@@ -382,6 +418,33 @@ fn swf_bitmap_to_gl_matrix(
-     [[a, d, 0.0], [b, e, 0.0], [c, f, 1.0]]
- }
- 
-+/// FlashNX (#158): the triangles of a `FillRule::Triangles` path, as
-+/// `Drawing::draw_triangle` writes them (a move, two lines and a line back to
-+/// the start), after the moves a fill begins with. `None` for anything else.
-+fn triangles_of(commands: &[DrawCommand]) -> Option<Vec<[swf::Point<swf::Twips>; 3]>> {
-+    let mut out = Vec::with_capacity(commands.len() / 4);
-+    let mut i = 0;
-+    while i < commands.len() {
-+        let DrawCommand::MoveTo(a) = &commands[i] else {
-+            return None;
-+        };
-+        match (commands.get(i + 1), commands.get(i + 2), commands.get(i + 3)) {
-+            // A move left as it is: the fill's own first one, or a last one.
-+            (None, _, _) | (Some(DrawCommand::MoveTo(_)), _, _) => i += 1,
-+            (
-+                Some(DrawCommand::LineTo(b)),
-+                Some(DrawCommand::LineTo(c)),
-+                Some(DrawCommand::LineTo(back)),
-+            ) if back == a => {
-+                out.push([*a, *b, *c]);
-+                i += 4;
++            if matches!(path, DrawPath::Fill { .. }) {
++                LYON_FILLS.fetch_add(1, Ordering::Relaxed);
 +            }
-+            _ => return None,
+             let (fill_style, lyon_path, next_is_stroke) = match &path {
+                 DrawPath::Fill {
+                     style,
+@@ -71,79 +187,14 @@ impl ShapeTessellator {
+                     ruffle_path_to_lyon_path(commands, *is_closed),
+                     true,
+                 ),
++                DrawPath::Triangles { .. } => unreachable!(),
+             };
+ 
+-            let (draw, color, needs_flush) = match fill_style {
+-                swf::FillStyle::Color(color) => (DrawType::Color, *color, false),
+-                swf::FillStyle::LinearGradient(gradient) => {
+-                    let uniform =
+-                        swf_gradient_to_uniforms(GradientType::Linear, gradient, swf::Fixed8::ZERO);
+-                    let (gradient_index, _) = self.gradients.insert_full(uniform);
+-
+-                    (
+-                        DrawType::Gradient {
+-                            matrix: swf_to_gl_matrix(gradient.matrix.into()),
+-                            gradient: gradient_index,
+-                        },
+-                        swf::Color::WHITE,
+-                        true,
+-                    )
+-                }
+-                swf::FillStyle::RadialGradient(gradient) => {
+-                    let uniform =
+-                        swf_gradient_to_uniforms(GradientType::Radial, gradient, swf::Fixed8::ZERO);
+-                    let (gradient_index, _) = self.gradients.insert_full(uniform);
+-                    (
+-                        DrawType::Gradient {
+-                            matrix: swf_to_gl_matrix(gradient.matrix.into()),
+-                            gradient: gradient_index,
+-                        },
+-                        swf::Color::WHITE,
+-                        true,
+-                    )
+-                }
+-                swf::FillStyle::FocalGradient {
+-                    gradient,
+-                    focal_point,
+-                } => {
+-                    let uniform =
+-                        swf_gradient_to_uniforms(GradientType::Focal, gradient, *focal_point);
+-                    let (gradient_index, _) = self.gradients.insert_full(uniform);
+-                    (
+-                        DrawType::Gradient {
+-                            matrix: swf_to_gl_matrix(gradient.matrix.into()),
+-                            gradient: gradient_index,
+-                        },
+-                        swf::Color::WHITE,
+-                        true,
+-                    )
+-                }
+-                swf::FillStyle::Bitmap {
+-                    id,
+-                    matrix,
+-                    is_smoothed,
+-                    is_repeating,
+-                } => {
+-                    if let Some(bitmap) = bitmap_source.bitmap_size(*id) {
+-                        (
+-                            DrawType::Bitmap(Bitmap {
+-                                matrix: swf_bitmap_to_gl_matrix(
+-                                    (*matrix).into(),
+-                                    bitmap.width,
+-                                    bitmap.height,
+-                                ),
+-                                bitmap_id: *id,
+-                                is_smoothed: *is_smoothed,
+-                                is_repeating: *is_repeating,
+-                            }),
+-                            swf::Color::WHITE,
+-                            true,
+-                        )
+-                    } else {
+-                        // Missing bitmap -- incorrect character ID in SWF?
+-                        continue;
+-                    }
+-                }
++            let Some((draw, color, needs_flush)) =
++                self.draw_type_for_style(fill_style, bitmap_source, false)
++            else {
++                // Missing bitmap -- incorrect character ID in SWF?
++                continue;
+             };
+ 
+             if needs_flush || (self.is_stroke && !next_is_stroke) {
+@@ -222,6 +273,7 @@ impl ShapeTessellator {
+                         &mut buffers_builder,
+                     )
+                 }
++                DrawPath::Triangles { .. } => unreachable!(),
+             };
+             match result {
+                 Ok(_) => {
+@@ -248,6 +300,10 @@ impl ShapeTessellator {
+     }
+ 
+     fn flush_draw(&mut self, draw: DrawType) {
++        self.flush_draw_with(draw, None);
++    }
++
++    fn flush_draw_with(&mut self, draw: DrawType, texture_coords: Option<Vec<[f32; 3]>>) {
+         if self.lyon_mesh.vertices.is_empty() || self.lyon_mesh.indices.len() < 3 {
+             // Ignore degenerate fills
+             self.lyon_mesh = VertexBuffers::new();
+@@ -262,9 +318,133 @@ impl ShapeTessellator {
+                 .unwrap_or(draw_mesh.indices.len() as u32),
+             vertices: draw_mesh.vertices,
+             indices: draw_mesh.indices,
++            texture_coords,
+         });
+         self.mask_index_count = None;
+     }
++
++    /// FlashNX (#158, after ruffle#24254): the triangles of `drawTriangles`,
++    /// a fill like any other but handed over as they are. Solid ones join the
++    /// pending solid draw; a bitmap fill with uvtData becomes a draw of its
++    /// own carrying those coordinates (`Draw::texture_coords`), its matrix
++    /// unused. uvtData with any other fill never gets here (`Drawing` draws
++    /// nothing then, as Flash does).
++    fn push_triangles(
++        &mut self,
++        style: &swf::FillStyle,
++        vertices: &[swf::Point<swf::Twips>],
++        indices: &[u32],
++        texture_coords: Option<Vec<[f32; 3]>>,
++        bitmap_source: &dyn BitmapSource,
++    ) {
++        let texture_coords = texture_coords.filter(|coords| {
++            matches!(style, swf::FillStyle::Bitmap { .. }) && coords.len() == vertices.len()
++        });
++        let Some((draw, color, needs_flush)) =
++            self.draw_type_for_style(style, bitmap_source, texture_coords.is_some())
++        else {
++            return;
++        };
++        if needs_flush || self.is_stroke {
++            self.flush_draw(DrawType::Color);
++        }
++        self.is_stroke = false;
++
++        let base = self.lyon_mesh.vertices.len() as u32;
++        self.lyon_mesh
++            .vertices
++            .extend(vertices.iter().map(|p| Vertex {
++                x: p.x.to_pixels() as f32,
++                y: p.y.to_pixels() as f32,
++                color,
++            }));
++        self.lyon_mesh
++            .indices
++            .extend(indices.iter().map(|i| base + i));
++        if needs_flush {
++            self.flush_draw_with(draw, texture_coords);
 +        }
 +    }
-+    Some(out)
-+}
 +
- fn ruffle_path_to_lyon_path(commands: &[DrawCommand], is_closed: bool) -> Path {
-     fn point(point: swf::Point<swf::Twips>) -> lyon::math::Point {
-         lyon::math::Point::new(point.x.to_pixels() as f32, point.y.to_pixels() as f32)
++    /// What a fill of `fill_style` draws with: the draw type, the vertex
++    /// colour, and whether it needs a draw of its own. `None` for a bitmap
++    /// that is missing. `use_texture_coords`: a bitmap mapped by uvtData, its
++    /// matrix the identity (ruffle#24254).
++    fn draw_type_for_style(
++        &mut self,
++        fill_style: &swf::FillStyle,
++        bitmap_source: &dyn BitmapSource,
++        use_texture_coords: bool,
++    ) -> Option<(DrawType, swf::Color, bool)> {
++        Some(match fill_style {
++            swf::FillStyle::Color(color) => (DrawType::Color, *color, false),
++            swf::FillStyle::LinearGradient(gradient) => {
++                let uniform =
++                    swf_gradient_to_uniforms(GradientType::Linear, gradient, swf::Fixed8::ZERO);
++                let (gradient_index, _) = self.gradients.insert_full(uniform);
++
++                (
++                    DrawType::Gradient {
++                        matrix: swf_to_gl_matrix(gradient.matrix.into()),
++                        gradient: gradient_index,
++                    },
++                    swf::Color::WHITE,
++                    true,
++                )
++            }
++            swf::FillStyle::RadialGradient(gradient) => {
++                let uniform =
++                    swf_gradient_to_uniforms(GradientType::Radial, gradient, swf::Fixed8::ZERO);
++                let (gradient_index, _) = self.gradients.insert_full(uniform);
++                (
++                    DrawType::Gradient {
++                        matrix: swf_to_gl_matrix(gradient.matrix.into()),
++                        gradient: gradient_index,
++                    },
++                    swf::Color::WHITE,
++                    true,
++                )
++            }
++            swf::FillStyle::FocalGradient {
++                gradient,
++                focal_point,
++            } => {
++                let uniform = swf_gradient_to_uniforms(GradientType::Focal, gradient, *focal_point);
++                let (gradient_index, _) = self.gradients.insert_full(uniform);
++                (
++                    DrawType::Gradient {
++                        matrix: swf_to_gl_matrix(gradient.matrix.into()),
++                        gradient: gradient_index,
++                    },
++                    swf::Color::WHITE,
++                    true,
++                )
++            }
++            swf::FillStyle::Bitmap {
++                id,
++                matrix,
++                is_smoothed,
++                is_repeating,
++            } => {
++                let bitmap = bitmap_source.bitmap_size(*id)?;
++                let matrix = if use_texture_coords {
++                    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
++                } else {
++                    swf_bitmap_to_gl_matrix((*matrix).into(), bitmap.width, bitmap.height)
++                };
++                (
++                    DrawType::Bitmap(Bitmap {
++                        matrix,
++                        bitmap_id: *id,
++                        is_smoothed: *is_smoothed,
++                        is_repeating: *is_repeating,
++                    }),
++                    swf::Color::WHITE,
++                    true,
++                )
++            }
++        })
++    }
+ }
+ 
+ impl Default for ShapeTessellator {
+@@ -283,6 +463,11 @@ pub struct Draw {
+     pub vertices: Vec<Vertex>,
+     pub indices: Vec<u32>,
+     pub mask_index_count: u32,
++    /// FlashNX (#158, after ruffle#24254): for a bitmap fill mapped by the
++    /// uvtData of `drawTriangles`, the texture coordinates of each vertex as
++    /// `(u * t, v * t, t)`; the backend divides by t per pixel (perspective).
++    /// `None`: the bitmap's matrix maps it, as always.
++    pub texture_coords: Option<Vec<[f32; 3]>>,
+ }
+ 
+ pub enum DrawType {
+@@ -471,3 +656,184 @@ impl StrokeVertexConstructor<Vertex> for RuffleVertexCtor {
+         }
+     }
+ }
++
++/// FlashNX (#158): the triangles of `drawTriangles` and the fills of one convex
++/// polygon, handed over without Lyon.
++#[cfg(test)]
++mod flashnx_tests {
++    use super::{Bitmap, DrawType, ShapeTessellator, convex_polygon_of};
++    use crate::backend::RenderBackend;
++    use crate::bitmap::{BitmapHandle, BitmapSize, BitmapSource};
++    use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, FillRule};
++    use swf::{Color, FillStyle, Matrix, Point, Rectangle, Twips};
++
++    struct OneBitmap;
++
++    impl BitmapSource for OneBitmap {
++        fn bitmap_size(&self, id: u16) -> Option<BitmapSize> {
++            (id == 7).then_some(BitmapSize {
++                width: 64,
++                height: 32,
++            })
++        }
++
++        fn bitmap_handle(&self, _id: u16, _renderer: &mut dyn RenderBackend) -> Option<BitmapHandle> {
++            None
++        }
++    }
++
++    fn px(x: f64, y: f64) -> Point<Twips> {
++        Point::from_pixels(x, y)
++    }
++
++    fn path(points: &[(f64, f64)]) -> Vec<DrawCommand> {
++        let mut out = vec![DrawCommand::MoveTo(px(points[0].0, points[0].1))];
++        out.extend(points[1..].iter().map(|&(x, y)| DrawCommand::LineTo(px(x, y))));
++        out
++    }
++
++    fn shape<'a>(paths: Vec<DrawPath<'a>>) -> DistilledShape<'a> {
++        DistilledShape {
++            paths,
++            shape_bounds: Rectangle::<Twips>::default(),
++            edge_bounds: Rectangle::<Twips>::default(),
++            id: 0,
++        }
++    }
++
++    #[test]
++    fn convex_polygons_are_found() {
++        // A triangle closed back to its start, with the fill's own first move.
++        let mut triangle = vec![DrawCommand::MoveTo(px(5.0, 5.0))];
++        triangle.extend(path(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (0.0, 0.0)]));
++        assert_eq!(convex_polygon_of(&triangle).map(|(_, n)| n), Some(3));
++        // Not closed: the fill closes it.
++        assert_eq!(
++            convex_polygon_of(&path(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)])).map(|(_, n)| n),
++            Some(3)
++        );
++        // Either way round.
++        assert_eq!(
++            convex_polygon_of(&path(&[(0.0, 0.0), (0.0, 10.0), (10.0, 0.0)])).map(|(_, n)| n),
++            Some(3)
++        );
++        // A convex quadrilateral, then a move left at the end.
++        let mut quad = path(&[(0.0, 0.0), (10.0, 0.0), (12.0, 10.0), (0.0, 8.0), (0.0, 0.0)]);
++        quad.push(DrawCommand::MoveTo(px(40.0, 40.0)));
++        assert_eq!(convex_polygon_of(&quad).map(|(_, n)| n), Some(4));
++    }
++
++    #[test]
++    fn other_fills_are_left_to_lyon() {
++        // Concave.
++        assert!(convex_polygon_of(&path(&[(0.0, 0.0), (10.0, 0.0), (2.0, 2.0), (0.0, 10.0)])).is_none());
++        // Crossed (a bow tie).
++        assert!(convex_polygon_of(&path(&[(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)])).is_none());
++        // No area.
++        assert!(convex_polygon_of(&path(&[(0.0, 0.0), (5.0, 5.0), (10.0, 10.0)])).is_none());
++        // A corner repeated.
++        assert!(convex_polygon_of(&path(&[(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (0.0, 10.0)])).is_none());
++        // Five corners.
++        assert!(
++            convex_polygon_of(&path(&[(0.0, 0.0), (10.0, 0.0), (12.0, 5.0), (10.0, 10.0), (0.0, 10.0)]))
++                .is_none()
++        );
++        // Two sub-paths.
++        let mut two = path(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]);
++        two.extend(path(&[(20.0, 0.0), (30.0, 0.0), (20.0, 10.0)]));
++        assert!(convex_polygon_of(&two).is_none());
++        // A curve.
++        let curve = vec![
++            DrawCommand::MoveTo(px(0.0, 0.0)),
++            DrawCommand::LineTo(px(10.0, 0.0)),
++            DrawCommand::QuadraticCurveTo {
++                control: px(10.0, 10.0),
++                anchor: px(0.0, 10.0),
++            },
++        ];
++        assert!(convex_polygon_of(&curve).is_none());
++        // Only a move.
++        assert!(convex_polygon_of(&[DrawCommand::MoveTo(px(1.0, 1.0))]).is_none());
++    }
++
++    #[test]
++    fn a_convex_fill_becomes_a_fan_of_its_corners() {
++        let red = FillStyle::Color(Color::RED);
++        let commands = path(&[(0.0, 0.0), (10.0, 0.0), (12.0, 10.0), (0.0, 8.0), (0.0, 0.0)]);
++        let mesh = ShapeTessellator::new().tessellate_shape(
++            shape(vec![DrawPath::Fill {
++                style: &red,
++                commands,
++                winding_rule: FillRule::EvenOdd,
++            }]),
++            &OneBitmap,
++        );
++        let [draw] = mesh.draws.as_slice() else {
++            panic!("one draw expected");
++        };
++        assert!(matches!(draw.draw_type, DrawType::Color));
++        assert_eq!(draw.vertices.len(), 4);
++        assert_eq!(draw.indices, [0, 1, 2, 0, 2, 3]);
++        assert!(draw.texture_coords.is_none());
++    }
++
++    #[test]
++    fn bitmap_triangles_keep_their_texture_coordinates() {
++        let style = FillStyle::Bitmap {
++            id: 7,
++            matrix: Matrix::IDENTITY,
++            is_smoothed: true,
++            is_repeating: false,
++        };
++        let coords = vec![[0.0, 0.0, 1.0], [0.5, 0.0, 0.5], [0.0, 0.25, 0.25]];
++        let mesh = ShapeTessellator::new().tessellate_shape(
++            shape(vec![DrawPath::Triangles {
++                style: &style,
++                vertices: vec![px(0.0, 0.0), px(20.0, 0.0), px(0.0, 20.0)],
++                indices: vec![0, 1, 2],
++                texture_coords: Some(coords.clone()),
++            }]),
++            &OneBitmap,
++        );
++        let [draw] = mesh.draws.as_slice() else {
++            panic!("one draw expected");
++        };
++        assert_eq!(draw.indices, [0, 1, 2]);
++        assert_eq!(draw.mask_index_count, 3);
++        assert_eq!(draw.texture_coords.as_deref(), Some(coords.as_slice()));
++        match &draw.draw_type {
++            DrawType::Bitmap(Bitmap { matrix, bitmap_id, .. }) => {
++                assert_eq!(*matrix, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
++                assert_eq!(*bitmap_id, 7);
++            }
++            _ => panic!("a bitmap draw expected"),
++        }
++    }
++
++    #[test]
++    fn solid_triangles_join_the_solid_fills_around_them() {
++        let red = FillStyle::Color(Color::RED);
++        let mesh = ShapeTessellator::new().tessellate_shape(
++            shape(vec![
++                DrawPath::Fill {
++                    style: &red,
++                    commands: path(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]),
++                    winding_rule: FillRule::NonZero,
++                },
++                DrawPath::Triangles {
++                    style: &red,
++                    vertices: vec![px(0.0, 0.0), px(10.0, 0.0), px(0.0, 10.0), px(10.0, 10.0)],
++                    indices: vec![0, 1, 2, 1, 3, 2],
++                    texture_coords: None,
++                },
++            ]),
++            &OneBitmap,
++        );
++        let [draw] = mesh.draws.as_slice() else {
++            panic!("one draw expected");
++        };
++        assert_eq!(draw.vertices.len(), 3 + 4);
++        assert_eq!(draw.indices, [0, 1, 2, 3, 4, 5, 4, 6, 5]);
++        assert!(draw.vertices.iter().all(|v| v.color == Color::RED));
++    }
++}
 diff --git a/render/src/utils.rs b/render/src/utils.rs
 index abfc71419..3010d2e4f 100644
 --- a/render/src/utils.rs

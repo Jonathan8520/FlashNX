@@ -1242,34 +1242,69 @@ on the console: the lock says "allowable address" and the game plays.
 
 **`core/src/drawing.rs`, `avm2/globals/flash/display/graphics.rs`,
 `render/src/shape_utils.rs`, `render/src/tessellator.rs`: the triangles of
-`drawTriangles` go to the GPU as they are (FlashNX #158), `tridirect.off`
-to compare.**
+`drawTriangles` go to the GPU as they are, textured by their `uvtData`
+(FlashNX #158, after ruffle#24254), `tridirect.off` and `uvt.off` to
+compare.**
 
-`drawTriangles` writes each triangle into the current fill as a closed path
-(a move and three lines), and Lyon then cut the whole fill, hundreds of
-triangles a frame for a 3D engine, back into triangles. Police Car Drift
-(Alternativa3D 7.8) spent 10 to 13 ms of a race frame there.
+Upstream writes each triangle into the current fill as a closed path (a move
+and three lines), Lyon then cuts the whole fill, hundreds of triangles a frame
+for a 3D engine, back into triangles, and `uvtData` is a stub: a bitmap fill
+is mapped by its matrix instead. Police Car Drift (Alternativa3D 7.8) spent 10
+to 13 ms of a race frame in Lyon, and its car and much of its scenery were
+smeared white. The structure is that of ruffle#24254 (open, last updated
+2026-11-26), with what the Flash Player 32 probes of its review measured
+(SuchAFuriousDeath's `uvt-probes` branch):
 
-- `Drawing::draw_triangle` writes the same four commands and notes them on
-  the fill; a fill made of nothing else is registered with the new
-  `FillRule::Triangles`, any other command (or a path closed by
-  `close_path`) makes it an ordinary fill again.
-- The tessellator reads such a fill back as triangles (`triangles_of`) and
-  pushes them into the mesh as they are; anything else in it, and Lyon
-  tessellates it as before with the non-zero rule.
-- Each triangle is drawn on its own, as Flash draws `drawTriangles`: two
-  that overlap are both drawn instead of cancelling under even-odd (the
-  "winding behavior" stub, and the reason ruffle#24254, open, also takes the
-  triangles out of tessellation). `hit_test` counts a point in any of them.
-- Texture coordinates (`uvtData`) are still ignored, as upstream.
-- Ruffle's `avm2/graphics_draw_triangles` image test now compares with Flash
-  Player's picture (`output.expected.png` of upstream master, where the test
-  is a known failure) and passes with the PR's settings: 996 outliers, all
+- `graphics.rs`: `draw_triangles_direct` reads the vertices once and checks
+  the arguments in Flash's order: no vertex, nothing at all; then #2004 for an
+  odd number of coordinates, for `uvtData` that is not two or three numbers a
+  vertex (checked even with no index), and for indices that are not whole
+  triples. Indices stop at the first triple out of range, as upstream.
+  `uvtData` becomes `(u * t, v * t, t)` a vertex; a value that is not finite
+  counts as 0, as Flash reads a NaN u.
+- `Drawing::draw_triangles` keeps them as `DrawingPath::Triangles` (vertices,
+  indices, texture coordinates). The bounds take in every vertex, used or not,
+  even with nothing drawn; the current line strokes the edges of every
+  triangle drawn and the pen does not move; a fill left open is closed and
+  drawn before the triangles; `uvtData` with a solid or gradient fill draws
+  nothing, strokes included. `hit_test` counts a point in any of them
+  (`point_in_triangle`, from the PR).
+- The tessellator hands `DrawPath::Triangles` over as they are: solid ones
+  join the pending solid draw, a bitmap fill with `uvtData` becomes a draw of
+  its own carrying them (`Draw::texture_coords`), its matrix the identity.
+  Each triangle is drawn on its own, as Flash draws them: two that overlap are
+  both drawn instead of cancelling under even-odd (the "winding behavior"
+  stub).
+- FlashNX's GL backend puts the texture coordinates where a vertex's colour
+  goes (a bitmap fill's colour is always white), and its shape-bitmap shader
+  divides by t per pixel (perspective), then puts u = 0 and u = 1 on the
+  centres of the first and last texel, as Flash Player 32 does.
+- Left out of the probes: the cases where Flash draws an open path twice
+  around a `drawTriangles` call, the odd pictures of a NaN or tiny t, and
+  culling in screen space (upstream culls in the shape's own space too).
+- `graphics_draw_triangles` (Ruffle's image test, a known failure upstream)
+  compares with Flash Player's picture and passes: 996 outliers, all
   antialiasing, under the 1 100 allowed.
 
-On the console, the same race of Police Car Drift: render 13.6 -> 5.9 ms,
-frame 67 -> 59.5 ms (medians of 40 slow frames, 1785 MHz), the picture
-unchanged.
+On the console, Police Car Drift's car and scenery are textured in a race.
+Render 13.6 -> 5.9 ms with the triangles out of Lyon (2026-11-29); the
+textures cost nothing measurable (A/B in one session, 6.7 ms without, 6.5 ms
+with).
+
+**`render/src/tessellator.rs`: a fill that is one convex polygon of 3 or 4
+corners is cut into triangles without Lyon, `fillfan.off` to compare.**
+
+3D Mario Racing fills each of its ~1 200 triangles a frame with
+`beginBitmapFill` and three `lineTo`, and Lyon tessellated each fill on its
+own. `convex_polygon_of` takes the corners of a fill made of one move and
+lines (the last one possibly back to the start, any move before or after),
+three or four of them, every turn the same way round: such a polygon covers
+the same pixels under either rule, and a fan of its corners is what Lyon would
+make of it. A curve, a second sub-path, a repeated corner, no area, a concave
+or crossed quadrilateral, and Lyon tessellates it as before. On the console,
+the same race (A/B in one session): render 18.1 -> 15.0 ms. Together with
+FlashNX writing a shape's draws to its buffers in one go (`render.rs`), 3D
+Mario Racing's render went from 19.5 to 8.2 ms.
 
 ### Tried and dropped (2026-10-08)
 

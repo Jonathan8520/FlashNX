@@ -1341,6 +1341,18 @@ static LIVE_GPU_DRAWS: AtomicUsize = AtomicUsize::new(0);
 /// Count of `GpuShape`s currently alive (created minus dropped). Should
 /// roughly track `register_shape` calls if Ruffle never drops handles.
 static LIVE_GPU_SHAPES: AtomicUsize = AtomicUsize::new(0);
+/// Bitmap draws registered, and those sampling the same bitmap the same way as
+/// the draw before them in their shape, for the `fills:` line.
+static BITMAP_DRAWS_REGISTERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Whether a shape of several draws is written to the arenas in one region and
+/// one map each (`register_shape_with_scale`); off in window 0 of the
+/// profiling build, to compare.
+static BATCH_UPLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_batch_upload(on: bool) {
+    BATCH_UPLOAD.store(on, Ordering::Relaxed);
+}
+static BITMAP_DRAWS_MERGEABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // ─── Mega-buffer arena ─────────────────────────────────────────────────────
 //
@@ -3186,6 +3198,11 @@ enum DrawKind {
         /// the draw reads where the image is NOW (it may have been evicted and
         /// decoded again elsewhere since this shape was registered).
         slot: Option<std::rc::Rc<ReloadSlot>>,
+        /// FlashNX #158: the bitmap is mapped by the uvtData of
+        /// `drawTriangles`, held per vertex as `(u * t, v * t, t)` where the
+        /// colour goes (a bitmap fill's colour is always white, so nothing is
+        /// lost), and `local_matrix` is unused. See `SHAPE_BITMAP_FRAG`.
+        uvt: bool,
     },
 }
 
@@ -3205,6 +3222,11 @@ struct GpuDraw {
 impl Drop for GpuDraw {
     fn drop(&mut self) {
         LIVE_GPU_DRAWS.fetch_sub(1, Ordering::Relaxed);
+        // A draw that shares its shape's regions owns none of them (the
+        // shape's first draw frees them all, `register_shape_with_scale`).
+        if self.vbo_size == 0 && self.ibo_size == 0 {
+            return;
+        }
         // Can't free arena regions from here — no &mut to the backend.
         // Enqueue; submit_frame drains at the top of each frame.
         PENDING_FREES.lock().unwrap().push(PendingFree {
@@ -4268,24 +4290,40 @@ void main() {\n\
 /// The fract branch gets no inset, deliberately: `fract` is in [0, 1), so it can
 /// never reach the pad, and a repeating fill must keep sampling the true first
 /// and last texel at the seam.
+///
+/// `v_uvt` carries drawTriangles' uvtData, `(u * t, v * t, t)` in the slots of
+/// the vertex colour (#158), read only when `u_wrap_mode` >= 2.
 const SHAPE_BITMAP_VERT: &[u8] = b"#version 330 core\n\
 layout(location = 0) in vec2 a_pos;\n\
+layout(location = 1) in vec4 a_col;\n\
 uniform mat3 u_world;\n\
 uniform mat3 u_uv;\n\
 out vec2 v_uv_local;\n\
+out vec3 v_uvt;\n\
 void main() {\n\
     vec3 p = u_world * vec3(a_pos, 1.0);\n\
     gl_Position = vec4(p.xy, 0.0, 1.0);\n\
     vec3 uv = u_uv * vec3(a_pos, 1.0);\n\
     v_uv_local = uv.xy;\n\
+    v_uvt = a_col.xyz;\n\
 }\n\0";
 
 /// `u_crisp`: same sharp bilinear as `BITMAP_FRAG`, on the bitmap's own texel
 /// grid (the slot's size in atlas texels) and BEFORE the wrap, so the screen
 /// derivative is taken on the unwrapped UV and never sees the jump of `fract`
 /// at a repeating fill's seam.
+///
+/// `u_wrap_mode` 2 (clamp) and 3 (repeat): a bitmap mapped by the uvtData of
+/// drawTriangles (#158, after ruffle#24254). `(u * t, v * t, t)` interpolated
+/// straight across the triangle and divided here is the perspective-correct
+/// (u, v). Flash Player 32 puts u = 0 and u = 1 on the CENTRES of the first and
+/// last texel (4 texels over 80 px: columns of 14/27/26/13 px) and tiles that
+/// pattern when repeating, so the wrapped value in [0, 1] spans the slot from
+/// one centre to the other: `inset + f * (1 - 2 * inset)`, inset = half a
+/// texel. t = 0 everywhere draws texel (0, 0), as Flash does.
 const SHAPE_BITMAP_FRAG: &[u8] = b"#version 330 core\n\
 in vec2 v_uv_local;\n\
+in vec3 v_uvt;\n\
 out vec4 frag_color;\n\
 uniform sampler2D u_tex;\n\
 uniform vec4 u_mult;\n\
@@ -4295,15 +4333,30 @@ uniform vec2 u_uv_inset;\n\
 uniform int u_wrap_mode;\n\
 uniform int u_crisp;\n\
 void main() {\n\
-    vec2 lp = v_uv_local;\n\
-    if (u_crisp != 0) {\n\
-        vec2 size = u_uv_remap.zw * vec2(textureSize(u_tex, 0));\n\
-        vec2 t = lp * size;\n\
-        vec2 seam = floor(t + 0.5);\n\
-        t = seam + clamp((t - seam) / max(fwidth(t), vec2(1e-4)), -0.5, 0.5);\n\
-        lp = t / size;\n\
+    vec2 local;\n\
+    if (u_wrap_mode >= 2) {\n\
+        vec2 lp = (v_uvt.z != 0.0) ? v_uvt.xy / v_uvt.z : vec2(0.0);\n\
+        if (u_crisp != 0) {\n\
+            vec2 size = u_uv_remap.zw * vec2(textureSize(u_tex, 0));\n\
+            vec2 span = max(size - 1.0, vec2(1e-4));\n\
+            vec2 t = lp * span + 0.5;\n\
+            vec2 seam = floor(t + 0.5);\n\
+            t = seam + clamp((t - seam) / max(fwidth(t), vec2(1e-4)), -0.5, 0.5);\n\
+            lp = (t - 0.5) / span;\n\
+        }\n\
+        vec2 f = (u_wrap_mode == 3) ? fract(lp) : clamp(lp, 0.0, 1.0);\n\
+        local = u_uv_inset + f * (1.0 - 2.0 * u_uv_inset);\n\
+    } else {\n\
+        vec2 lp = v_uv_local;\n\
+        if (u_crisp != 0) {\n\
+            vec2 size = u_uv_remap.zw * vec2(textureSize(u_tex, 0));\n\
+            vec2 t = lp * size;\n\
+            vec2 seam = floor(t + 0.5);\n\
+            t = seam + clamp((t - seam) / max(fwidth(t), vec2(1e-4)), -0.5, 0.5);\n\
+            lp = t / size;\n\
+        }\n\
+        local = (u_wrap_mode == 1) ? fract(lp) : clamp(lp, u_uv_inset, 1.0 - u_uv_inset);\n\
     }\n\
-    vec2 local = (u_wrap_mode == 1) ? fract(lp) : clamp(lp, u_uv_inset, 1.0 - u_uv_inset);\n\
     vec2 atlas_uv = u_uv_remap.xy + local * u_uv_remap.zw;\n\
     vec4 c = texture(u_tex, atlas_uv);\n\
     frag_color = clamp(c * u_mult + u_add, 0.0, 1.0);\n\
@@ -5569,16 +5622,8 @@ fn upload_draw(
         return None;
     }
 
-    // (pos.xy, rgba) interleaved.
     let mut verts: Vec<f32> = Vec::with_capacity(draw.vertices.len() * 6);
-    for v in &draw.vertices {
-        verts.push(v.x);
-        verts.push(v.y);
-        verts.push(v.color.r as f32 / 255.0);
-        verts.push(v.color.g as f32 / 255.0);
-        verts.push(v.color.b as f32 / 255.0);
-        verts.push(v.color.a as f32 / 255.0);
-    }
+    let uvt = stage_vertices(draw, &mut verts);
 
     // Allocate space in the global arenas. We pay no glGen* per draw —
     // the data lands inside the single mega-VBO and mega-IBO. The arenas'
@@ -5613,7 +5658,57 @@ fn upload_draw(
     let vbo_size = ((vbo_bytes + ARENA_VBO_ALIGN - 1) / ARENA_VBO_ALIGN) * ARENA_VBO_ALIGN;
     let ibo_size = ((ibo_bytes + ARENA_IBO_ALIGN - 1) / ARENA_IBO_ALIGN) * ARENA_IBO_ALIGN;
 
-    let kind = match &draw.draw_type {
+    Some(GpuDraw {
+        vbo_offset,
+        vbo_size,
+        ibo_offset,
+        ibo_size,
+        num_indices: draw.indices.len() as GLsizei,
+        kind: draw_kind_of(draw, gradient_textures, bitmap_meta, standalone, slot, uvt),
+    })
+}
+
+/// Append the vertices of `draw` to `out` as the vertex arena holds them:
+/// (pos.xy, rgba) interleaved, or, for a bitmap mapped by drawTriangles'
+/// uvtData (#158), `(u * t, v * t, t, 0)` where the colour goes. Returns
+/// whether it is the latter.
+fn stage_vertices(draw: &ruffle_render::tessellator::Draw, out: &mut Vec<f32>) -> bool {
+    let texture_coords = match (&draw.draw_type, &draw.texture_coords) {
+        (DrawType::Bitmap(_), Some(coords)) if coords.len() == draw.vertices.len() => Some(coords),
+        _ => None,
+    };
+    out.reserve(draw.vertices.len() * 6);
+    if let Some(coords) = texture_coords {
+        for (v, uvt) in draw.vertices.iter().zip(coords) {
+            out.extend_from_slice(&[v.x, v.y, uvt[0], uvt[1], uvt[2], 0.0]);
+        }
+    } else {
+        for v in &draw.vertices {
+            out.extend_from_slice(&[
+                v.x,
+                v.y,
+                v.color.r as f32 / 255.0,
+                v.color.g as f32 / 255.0,
+                v.color.b as f32 / 255.0,
+                v.color.a as f32 / 255.0,
+            ]);
+        }
+    }
+    texture_coords.is_some()
+}
+
+/// What `draw` draws with (the shader and its parameters). `bitmap_meta` is
+/// `Some` only when the draw is `DrawType::Bitmap` and the source bitmap was
+/// successfully resolved; `uvt` from `stage_vertices`.
+fn draw_kind_of(
+    draw: &ruffle_render::tessellator::Draw,
+    gradient_textures: &[GLuint],
+    bitmap_meta: Option<&SwitchBitmapHandle>,
+    standalone: Option<Arc<StandaloneTexture>>,
+    slot: Option<std::rc::Rc<ReloadSlot>>,
+    uvt: bool,
+) -> DrawKind {
+    match &draw.draw_type {
         DrawType::Color => DrawKind::Solid,
         DrawType::Gradient { matrix, gradient } => {
             // The tessellator's `matrix` is already inverted and normalised
@@ -5667,6 +5762,7 @@ fn upload_draw(
                         is_repeating: b.is_repeating,
                         standalone: None,
                         slot,
+                        uvt,
                     }
                 }
                 // Common case: the fill bitmap is atlas-packed.
@@ -5679,6 +5775,7 @@ fn upload_draw(
                     is_repeating: b.is_repeating,
                     standalone: None,
                     slot: None,
+                    uvt,
                 },
                 // >2048 fill: sample its standalone texture directly (full UV).
                 // It owns its texture, so CLAMP_TO_EDGE would already keep a
@@ -5693,21 +5790,13 @@ fn upload_draw(
                     is_repeating: b.is_repeating,
                     standalone: Some(tex),
                     slot: None,
+                    uvt,
                 },
                 // Bitmap never resolved → solid (degenerate; e.g. budget cut).
                 (None, None) => DrawKind::Solid,
             }
         }
-    };
-
-    Some(GpuDraw {
-        vbo_offset,
-        vbo_size,
-        ibo_offset,
-        ibo_size,
-        num_indices: draw.indices.len() as GLsizei,
-        kind,
-    })
+    }
 }
 
 /// Bake the gradient stops into a 256x1 RGBA texture. Linear interpolation
@@ -10520,6 +10609,7 @@ impl SwitchRenderBackend {
         uv_remap: &[f32; 4],
         uv_inset: &[f32; 2],
         is_repeating: bool,
+        uvt: bool,
         sampling: Sampling,
     ) {
         // Atlas texture parameters are STILL set once at atlas creation; no per-
@@ -10542,10 +10632,11 @@ impl SwitchRenderBackend {
             sampling.crisp,
         );
         // u_wrap_mode: 0 = clamp (default for non-repeating fills),
-        // 1 = fract (for tile/repeat fills like Mario 63 ground).
+        // 1 = fract (for tile/repeat fills like Mario 63 ground); + 2 when the
+        // bitmap is mapped by drawTriangles' uvtData (#158).
         self.gl_state.set_wrap_mode(
             self.shape_bitmap_prog.u_wrap_mode,
-            if is_repeating { 1 } else { 0 },
+            i32::from(is_repeating) + if uvt { 2 } else { 0 },
         );
         unsafe {
             glUniformMatrix3fv(self.shape_bitmap_prog.u_world, 1, GL_FALSE, world.as_ptr());
@@ -16300,45 +16391,143 @@ impl RenderBackend for SwitchRenderBackend {
         }
 
         let mut draws: Vec<GpuDraw> = Vec::with_capacity(mesh.draws.len());
-        for (idx, draw) in mesh.draws.iter().enumerate() {
-            let meta_ref = bitmap_metas[idx].as_ref();
-            let standalone = bitmap_standalones[idx].clone();
-            let slot = bitmap_slots[idx].clone();
-            if let Some(mut gpu) = upload_draw(
-                draw,
-                &gradient_textures,
-                meta_ref,
-                standalone,
-                slot,
-                &mut self.vertex_arena,
-                &mut self.index_arena,
-            ) {
-                // Refine gradient parameters now that we have the Gradient.
-                if let DrawKind::Gradient {
-                    texture_index,
-                    gradient_kind,
-                    spread,
-                    focal,
-                    ..
-                } = &mut gpu.kind
-                {
-                    let g = &mesh.gradients[*texture_index];
-                    *gradient_kind = match g.gradient_type {
-                        GradientType::Linear => 0,
-                        GradientType::Radial => 1,
-                        GradientType::Focal => 2,
-                    };
-                    *spread = match g.repeat_mode {
-                        GradientSpread::Pad => 0,
-                        GradientSpread::Reflect => 1,
-                        GradientSpread::Repeat => 2,
-                    };
-                    *focal = f32::from(g.focal_point);
+        // A shape of several draws goes into ONE region of each arena, written
+        // by one map each (`upload`), and its first draw owns both regions (the
+        // others free nothing). Two maps a draw cost ~2 us each: 3D Mario
+        // Racing fills a shape with 1 200 bitmap triangles a frame, 2 400 maps,
+        // 5.4 ms of its render (sampling profile, 2026-12-01). Draws that are
+        // empty are left out, as `upload_draw` leaves them out.
+        let live = mesh
+            .draws
+            .iter()
+            .filter(|d| !d.vertices.is_empty() && !d.indices.is_empty())
+            .count();
+        let total_v: GLsizeiptr = mesh
+            .draws
+            .iter()
+            .filter(|d| !d.vertices.is_empty() && !d.indices.is_empty())
+            .map(|d| (d.vertices.len() * 6 * core::mem::size_of::<f32>()) as GLsizeiptr)
+            .sum();
+        let total_i: GLsizeiptr = mesh
+            .draws
+            .iter()
+            .filter(|d| !d.vertices.is_empty() && !d.indices.is_empty())
+            .map(|d| (d.indices.len() * core::mem::size_of::<u32>()) as GLsizeiptr)
+            .sum();
+        let region = if live > 1 && BATCH_UPLOAD.load(Ordering::Relaxed) {
+            match self.vertex_arena.alloc(total_v) {
+                Some(v) => match self.index_arena.alloc(total_i) {
+                    Some(i) => Some((v, i)),
+                    None => {
+                        self.vertex_arena.free_region(v, total_v);
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        let mut staged: Vec<GpuDraw> = Vec::with_capacity(live);
+        if let Some((vbo_base, ibo_base)) = region {
+            let mut verts: Vec<f32> = Vec::with_capacity(total_v as usize / 4);
+            let mut indices: Vec<u32> = Vec::with_capacity(total_i as usize / 4);
+            let mut owner = true;
+            for (idx, draw) in mesh.draws.iter().enumerate() {
+                if draw.vertices.is_empty() || draw.indices.is_empty() {
+                    continue;
                 }
-                LIVE_GPU_DRAWS.fetch_add(1, Ordering::Relaxed);
-                draws.push(gpu);
+                let vbo_offset = vbo_base + (verts.len() * 4) as GLintptr;
+                let ibo_offset = ibo_base + (indices.len() * 4) as GLintptr;
+                let uvt = stage_vertices(draw, &mut verts);
+                indices.extend_from_slice(&draw.indices);
+                let (vbo_size, ibo_size) = if owner { (total_v, total_i) } else { (0, 0) };
+                owner = false;
+                let kind = draw_kind_of(
+                    draw,
+                    &gradient_textures,
+                    bitmap_metas[idx].as_ref(),
+                    bitmap_standalones[idx].clone(),
+                    bitmap_slots[idx].clone(),
+                    uvt,
+                );
+                staged.push(GpuDraw {
+                    vbo_offset,
+                    vbo_size,
+                    ibo_offset,
+                    ibo_size,
+                    num_indices: draw.indices.len() as GLsizei,
+                    kind,
+                });
+            }
+            let v_bytes: &[u8] = unsafe {
+                core::slice::from_raw_parts(verts.as_ptr() as *const u8, verts.len() * 4)
+            };
+            let i_bytes: &[u8] = unsafe {
+                core::slice::from_raw_parts(indices.as_ptr() as *const u8, indices.len() * 4)
+            };
+            self.vertex_arena.upload(vbo_base, v_bytes);
+            self.index_arena.upload(ibo_base, i_bytes);
+        } else {
+            for (idx, draw) in mesh.draws.iter().enumerate() {
+                if let Some(gpu) = upload_draw(
+                    draw,
+                    &gradient_textures,
+                    bitmap_metas[idx].as_ref(),
+                    bitmap_standalones[idx].clone(),
+                    bitmap_slots[idx].clone(),
+                    &mut self.vertex_arena,
+                    &mut self.index_arena,
+                ) {
+                    staged.push(gpu);
+                }
             }
         }
+        for mut gpu in staged {
+            // Refine gradient parameters now that we have the Gradient.
+            if let DrawKind::Gradient {
+                texture_index,
+                gradient_kind,
+                spread,
+                focal,
+                ..
+            } = &mut gpu.kind
+            {
+                let g = &mesh.gradients[*texture_index];
+                *gradient_kind = match g.gradient_type {
+                    GradientType::Linear => 0,
+                    GradientType::Radial => 1,
+                    GradientType::Focal => 2,
+                };
+                *spread = match g.repeat_mode {
+                    GradientSpread::Pad => 0,
+                    GradientSpread::Reflect => 1,
+                    GradientSpread::Repeat => 2,
+                };
+                *focal = f32::from(g.focal_point);
+            }
+            LIVE_GPU_DRAWS.fetch_add(1, Ordering::Relaxed);
+            draws.push(gpu);
+        }
+
+        // Measure only (2026-12-01): bitmap draws that sample the same bitmap
+        // the same way as the draw just before them, which one draw with the
+        // UVs per vertex could take in (3D Mario Racing: a fill per triangle).
+        let same_bitmap = |a: &DrawKind, b: &DrawKind| match (a, b) {
+            (
+                DrawKind::Bitmap { atlas_index: ai, uv_remap: ar, is_smoothed: asm, is_repeating: arp, standalone: ast, slot: asl, uvt: au, .. },
+                DrawKind::Bitmap { atlas_index: bi, uv_remap: br, is_smoothed: bsm, is_repeating: brp, standalone: bst, slot: bsl, uvt: bu, .. },
+            ) => {
+                ai == bi && ar == br && asm == bsm && arp == brp && au == bu
+                    && ast.as_ref().map(Arc::as_ptr) == bst.as_ref().map(Arc::as_ptr)
+                    && asl.as_ref().map(std::rc::Rc::as_ptr) == bsl.as_ref().map(std::rc::Rc::as_ptr)
+            }
+            _ => false,
+        };
+        let bitmap_draws = draws.iter().filter(|d| matches!(d.kind, DrawKind::Bitmap { .. })).count();
+        let mergeable = draws.windows(2).filter(|w| same_bitmap(&w[0].kind, &w[1].kind)).count();
+        BITMAP_DRAWS_REGISTERED.fetch_add(bitmap_draws as u64, Ordering::Relaxed);
+        BITMAP_DRAWS_MERGEABLE.fetch_add(mergeable as u64, Ordering::Relaxed);
 
         self.shapes_registered = self.shapes_registered.wrapping_add(1);
         LIVE_GPU_SHAPES.fetch_add(1, Ordering::Relaxed);
@@ -17201,6 +17390,17 @@ impl RenderBackend for SwitchRenderBackend {
                     log_str(&std::format!(
                         "cull: f{} last 300 frames: sprite drawings drawn {}, left out off screen {}, with their whole sprite {}\n",
                         self.frame_count, sprites_drawn, sprites_culled, leaves_culled
+                    ));
+                }
+                // Fills cut into triangles directly (one convex polygon of 3
+                // or 4 corners, `fillfan.off`) or by Lyon.
+                let (fills_direct, fills_lyon) = ruffle_render::tessellator::take_fill_stats();
+                let bitmap_draws = BITMAP_DRAWS_REGISTERED.swap(0, Ordering::Relaxed);
+                let mergeable = BITMAP_DRAWS_MERGEABLE.swap(0, Ordering::Relaxed);
+                if fills_direct > 0 || mergeable > 0 {
+                    log_str(&std::format!(
+                        "fills: f{} last 300 frames: {} cut directly, {} by Lyon; bitmap draws registered {}, {} after a draw of the same bitmap\n",
+                        self.frame_count, fills_direct, fills_lyon, bitmap_draws, mergeable
                     ));
                 }
                 // Which event sounds were started, and how often: a sound
@@ -18193,6 +18393,7 @@ impl CommandHandler for SwitchRenderBackend {
                     is_repeating,
                     standalone,
                     slot,
+                    uvt,
                 } => {
                     if local_matrix.iter().any(|v| !v.is_finite()) {
                         continue;
@@ -18233,6 +18434,7 @@ impl CommandHandler for SwitchRenderBackend {
                         &remap,
                         uv_inset,
                         *is_repeating,
+                        *uvt,
                         self.sampling_for(*is_smoothed),
                     );
                 }
