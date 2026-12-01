@@ -1124,8 +1124,14 @@ pub(crate) fn draw_settings(
     }
     backend.settings_pane_end(saved);
     // The focus between the column and the pane, or between two parts of the
-    // pane, travels over both (see `settings_focus_overlay`).
-    backend.settings_focus_overlay(matches!(body, Body::Section { .. }) && !under);
+    // pane, travels over both (see `settings_focus_overlay`). Quoi de neuf's
+    // list is its section's pane: the outline travels from the column to its
+    // note and back, and its pill glides from note to note, though A on a
+    // note does nothing (Jonathan: "un border hover fluide ... meme si un
+    // clic ne fait rien"). Off, the overlay clears the focus's owner every
+    // frame: right for the folder and game lists, which draw their own
+    // cursor, and the reason this list showed none.
+    backend.settings_focus_overlay(matches!(body, Body::Section { .. } | Body::News { .. }) && !under);
     if column {
         hints = column_hints(section);
     }
