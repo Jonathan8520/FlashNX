@@ -2,7 +2,9 @@
 
 This tiny Cloudflare Worker turns the anonymous bug reports the FlashNX app
 sends into GitHub issues on the FlashNX repo. The player never logs in: they
-pick the broken `.swf`, type a short note, press send.
+pick the broken `.swf`, type a short note, press send. The same Worker also
+counts the shared control profiles, translates Flashpoint descriptions and
+serves the README's download badge (sections below).
 
 ## Why this exists (don't put the token in the app)
 
@@ -28,23 +30,23 @@ holds a token scoped to "create issues on one repo" and nothing else.
      npm i -g wrangler
      wrangler login
      cd tools/bug-report-worker
-     wrangler deploy            # uses wrangler.toml below
+     wrangler deploy            # uses wrangler.toml
      wrangler secret put GITHUB_TOKEN   # paste the PAT
      ```
    - Or in the Cloudflare dashboard: Workers & Pages → Create → paste
      `worker.js`, add the variables below, Deploy.
 
 3. **Set the variables**
-   - `GITHUB_TOKEN` — *secret* — the fine-grained PAT from step 1.
-   - `GITHUB_REPO`  — *plain var* — `Jonathan8520/FlashNX`.
+   - `GITHUB_TOKEN` (*secret*): the fine-grained PAT from step 1.
+   - `GITHUB_REPO` (*plain var*): `Jonathan8520/FlashNX`.
 
 4. **Wire the app to the Worker**
    Copy the deployed URL (e.g.
-   `https://flashnx-bug-report.<your-subdomain>.workers.dev`) and set, in
+   `https://flashnx.<your-subdomain>.workers.dev`) and set, in
    `rust/src/bugreport.rs`:
    ```rust
    pub const BUG_REPORT_ENDPOINT: &str =
-       "https://flashnx-bug-report.<your-subdomain>.workers.dev/report";
+       "https://flashnx.<your-subdomain>.workers.dev/report";
    ```
    (Until this points at a real deployment, the app shows a clear
    "endpoint not configured" message instead of sending.)
@@ -57,6 +59,12 @@ curl -X POST "$WORKER_URL/report" \
   -d '{"game":"Test Game","file":"test.swf","size":123,"disk_size":0,"swf_version":9,"compression":"CWS","as3":true,"app_version":"1.2.0","lang":"fr","applet":false,"companions":-1,"companion_dirs":-1,"power_mode":1,"docked":false,"description":"sanity check, please close"}'
 # -> {"ok":true,"url":"https://github.com/.../issues/NN"}
 ```
+
+## Shared profile counters (`/applied`, `/counts`)
+
+The Worker counts how many players applied each shared control profile (#20). The app
+sends `POST /applied` with the profile's `id` when one is applied, and reads every
+count with `GET /counts`. They live in `PROFILES_KV` under `count:` keys.
 
 ## Translating Flashpoint descriptions (`/translate`)
 
@@ -114,7 +122,7 @@ silently drops the new fields on the floor and the issue looks unchanged.
 
 ## Abuse notes
 
-- The token can only open issues on the one repo — worst case is issue spam, not
+- The token can only open issues on the one repo: the worst case is issue spam, not
   data loss or code access. Revoke/rotate it any time from GitHub.
 - The Worker caps the body size and fences the free-text so reports can't inject
   markdown or @-mention people.
@@ -124,12 +132,6 @@ silently drops the new fields on the floor and the issue looks unchanged.
 
 ## wrangler.toml
 
-```toml
-name = "flashnx-bug-report"
-main = "worker.js"
-compatibility_date = "2024-11-01"
-
-[vars]
-GITHUB_REPO = "Jonathan8520/FlashNX"
-# GITHUB_TOKEN is a secret: `wrangler secret put GITHUB_TOKEN`
-```
+[wrangler.toml](wrangler.toml) holds the Worker's name (`flashnx`), `GITHUB_REPO`,
+the `PROFILES_KV` namespace, the `AI` binding and the `TRANSLATE_LIMIT` rate limit.
+`GITHUB_TOKEN` is not in it: it is a secret (`wrangler secret put GITHUB_TOKEN`).

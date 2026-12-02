@@ -1,19 +1,19 @@
-# FlashNX — technical guide
+# FlashNX: technical guide
 
-**FlashNX** — homebrew Flash player for Nintendo Switch (`.nro`). Runs any AS1/AS2 `.swf` (and part of AS3) straight from the SD card.
+**FlashNX** is a homebrew Flash player for the Nintendo Switch (`.nro`). It runs AS1/AS2 `.swf` games and much of AS3 straight from the SD card.
 
-**Powered by [Ruffle](https://github.com/ruffle-rs/ruffle)** (Apache-2.0 / MIT) — FlashNX embeds the `ruffle_core` core (SWF parsing + AVM1/AVM2 interpreter) and wires a native Switch stack onto it: custom OpenGL backend (switch-mesa), audren audio backend, SD storage, joycon-navigable library UI, in-game key editor, anti-fragmentation GL mega-arena, native libnx exception handler, patched fork of jpeg-decoder for newlib. The AVM1/AS2/AVM2 compatibility gaps come from the upstream Ruffle engine — see [ruffle.rs/compatibility](https://ruffle.rs/compatibility) (~99% of the AVM1 language, ~75-81% of the APIs).
+**Powered by [Ruffle](https://github.com/ruffle-rs/ruffle)** (Apache-2.0 / MIT). Ruffle's Rust core (SWF parsing, the AVM1 and AVM2 virtual machines) is compiled for the Switch and runs natively, and FlashNX wires a Switch stack onto it: its own OpenGL backend (switch-mesa), a compiler from AVM2 bytecode to ARM code (the JIT, see [patches/README.md](patches/README.md)), an audren audio backend, SD storage, the launcher and its HOME-menu tiles, the in-game controls editor, a native libnx exception handler, a patched fork of jpeg-decoder for newlib. What a game needs from Flash itself is Ruffle's work: see [ruffle.rs/compatibility](https://ruffle.rs/compatibility).
 
-> **About the name**: the repo, the toolchain, the build scripts and the Cargo crate keep the historical name `flash-for-switch` (to avoid a destructive switch-over). **FlashNX** is the user-facing name — the UI, the `.nacp`, the `.nro` and the SD folder (`sdmc:/flashnx/`).
+> **About the name**: the local folder and older scripts still say `flash-for-switch`, the project's first name, and the Rust crate is `ruffle_switch` (`libruffle_switch.a`). **FlashNX** is the name everywhere the player sees it: the UI, the `.nacp`, the `.nro` and the SD folder (`sdmc:/flashnx/`).
 
-> 🕘 The phase-by-phase development log (Phases 0 → 4, dates, estimates) now lives in the `git log` history and the [CHANGELOG](CHANGELOG.md). This document is a **reference guide** for building, testing and contributing — not a log.
+> This document is a reference for building, testing and contributing, not a log: the history is in `git log` and the [CHANGELOG](CHANGELOG.md).
 
 ## Architecture decision
 
 **Chosen option: switch-mesa (OpenGL)**, rather than dawn-switch (WebGPU):
 - switch-mesa is mature (`dkp-pacman -S switch-mesa`), used in production by ScummVM, PPSSPP, RetroArch.
 - dawn-switch is a 1-commit POC, depends on NVK Switch that is not publicly sourced.
-- wgpu's GL backend *"only seems to work under a Mesa context"* — switch-mesa **is** a Mesa context.
+- wgpu's GL backend *"only seems to work under a Mesa context"*, and switch-mesa **is** a Mesa context.
 
 **Hybrid C++/Rust** strategy (Ruffle requires `std`, not `no_std` → newlib via devkitPro):
 
@@ -25,44 +25,68 @@ cpp/ (devkitPro)  →  rust staticlib (Ruffle + backends)  →  switch-mesa GL  
 
 ```
 flash-for-switch/
-├── cpp/
-│   ├── Makefile                  # template devkitPro switch + APP_TITLE/AUTHOR/VERSION + --icon/--nacp + optional --romfsdir
+├── cpp/                          # the libnx program (devkitPro)
+│   ├── Makefile                  # devkitPro switch template + APP_TITLE/AUTHOR/VERSION + --icon/--nacp + optional --romfsdir
 │   ├── romfs/                    # absent by default; one .swf here = self-contained single-game .nro (#106)
 │   ├── src/
-│   │   ├── main.cpp              # libnx init + worker thread + applet loop + joycon/touch input
+│   │   ├── main.cpp              # libnx init + Ruffle worker thread + applet loop + input
+│   │   ├── pad_read.cpp          # controllers read like libnx's padUpdate, a lone Joy-Con turned upright (#128)
+│   │   ├── usb_input.cpp         # USB keyboard and mouse (#154)
 │   │   ├── gl_context.cpp        # EGL/GL via switch-mesa, EGL_STENCIL_SIZE=8
-│   │   ├── input.cpp             # (empty — placeholder, input lives in main.cpp)
-│   │   ├── audio.cpp             # libnx audren wrapper + worker thread + synthesised interface sounds (voices 1-3)
+│   │   ├── audio.cpp             # libnx audren wrapper + worker thread + synthesised interface sounds
 │   │   ├── exception.cpp         # native __libnx_exception_handler (symbolizable crash log)
 │   │   ├── swf_picker.cpp        # SD scan via opendir/readdir (works around the Horizon read_dir bug)
+│   │   ├── net.cpp               # swkbd prompts + HTTPS (libcurl): sync GET/POST, async downloads, HEAD size
 │   │   ├── nsp.cpp               # HOME-menu tiles: builds the three NCAs and installs them via ncm/ns
-│   │   ├── net.cpp               # swkbd prompts + HTTPS: sync GET/POST, async download + metadata GET + isolated thumbnail GET + HEAD size
-│   │   └── ruffle_bridge.cpp     # ruffle_log_cstr + getrandom + sysconf stubs + svcGetInfo RAM
-│   └── include/ruffle_bridge.h
+│   │   ├── updater.cpp           # FlashNX updating itself (the C++ half of rust/src/updater.rs)
+│   │   ├── save_writer.cpp       # game saves written off the game thread
+│   │   ├── flashnx_jit.c         # code memory for the AVM2 JIT
+│   │   ├── flashnx_heap.c        # the heap: big blocks at the top, everything else at the bottom
+│   │   ├── flashnx_bigheap.c     #   (+ the bookkeeping of the big blocks)
+│   │   ├── sqlite_flashnx.c      # read-only SQLite for Happy Wheels' level server (#130)
+│   │   ├── sqlite_vfs.c          #   (+ its only file system)
+│   │   ├── prof.cpp              # sampling profiler, off unless sdmc:/switch/FlashNX/prof.on exists
+│   │   ├── input.cpp             # empty placeholder
+│   │   └── ruffle_bridge.cpp     # ruffle_log_cstr + getrandom + sysconf stubs + svcGetInfo RAM + clocks
+│   ├── include/                  # ruffle_bridge.h, pad_read.h, usb_input.h, flashnx_bigheap.h
+│   └── third_party/              # built in: gme (chip music), libdrm_nouveau (modified), sqlite
 ├── forwarder/                    # the program a HOME-menu tile runs: nx-hbloader (ISC) pointed at FlashNX
 │   ├── forwarder.json            # NPDM for npdmtool; the program ID here is a placeholder, rewritten per tile
 │   └── source/main.c             # the only change from upstream: which NRO to load, and with which argument
-├── rust/
-│   ├── Cargo.toml                # crate-type = ["staticlib"], ruffle_core features=[audio,mp3,default_font] + jpeg-decoder patch
+├── rust/                         # the Rust staticlib: Ruffle + FlashNX's backends and launcher
+│   ├── Cargo.toml                # crate-type = ["staticlib"], ruffle_core features [audio, mp3, nellymoser, default_font, flashnx_jit] + jpeg-decoder patch
 │   ├── rust-toolchain.toml       # nightly-x86_64-pc-windows-gnu + rust-src
 │   ├── .cargo/config.toml        # target aarch64-nintendo-switch-freestanding + rustflags
 │   └── src/
 │       ├── lib.rs                # FFI exports + PlayerBuilder + SWF loader + input handlers + tick/render profiling
-│       ├── library.rs            # Library UI state + banner/icon embed + SWF header parse + meta/keymap sidecars + sort + bug-report/suggestion flows
-│       ├── bugreport.rs          # In-app bug report / suggestion: build JSON + POST to the relay (Cloudflare Worker in tools/bug-report-worker)
-│       ├── playtime.rs           # Per-game play time (playtime.json) + most-played sort
-│       ├── net.rs                # HTTPS transport: sync GET/POST + async download/metadata/thumbnail GET + HEAD size + swkbd prompts
-│       ├── sources/             # Multi-source: classify (archive.org / direct .swf) + Flashpoint search/cover logos + GameZIP game download (gamezip.rs)
-│       ├── covers.rs            # Local cover art: sidecar/cache/default resolution + PNG/JPEG decode + Flashpoint fetch (manual + auto-on-download)
-│       ├── keymap.rs             # JSON keymap (sidecar + default + fallback) + mutation API
-│       ├── menu.rs               # TOUCHES sub-screen state machine (pages beside the pause + the controls editor)
+│       ├── library.rs            # the launcher: state, input and flows (tabs, game options, folders, bug report...)
+│       ├── library/              # its Settings tab, the game options panel, the missing-covers sweep, the update flow
+│       ├── menu.rs               # Controls and cursor pages (pause and launcher) + the controls editor
+│       ├── pause_values.rs       # the values the pause changes, armed by A
+│       ├── keymap.rs             # JSON keymap (sidecar + default + fallback) + per-game prefs + mutation API
+│       ├── profiles.rs           # community control profiles (#20)
+│       ├── sources/              # Flashpoint search, shelves and discovery, GameZIP downloads, web-address import
+│       ├── covers.rs             # covers: sidecar/cache/default resolution + PNG/JPEG decode + Flashpoint fetch
+│       ├── favorites.rs          # favourites (favorites.json)
+│       ├── tags.rs               # folders (tags.json)
+│       ├── playtime.rs           # play time and last played (playtime.json)
+│       ├── net.rs                # HTTPS transport over cpp/src/net.cpp + the embedded CA bundle
+│       ├── bugreport.rs          # in-app bug report / suggestion, POSTed to the relay in tools/bug-report-worker
+│       ├── updater.rs            # FlashNX updating itself, without waiting for the Homebrew App Store
+│       ├── translate.rs          # a Flashpoint description in the interface's language
+│       ├── whats_new.rs          # Settings › What's new, in the nine languages
+│       ├── clock_auto.rs         # OVERCLOCK: AUTO
+│       ├── usb_keys.rs           # USB keyboard keys to Flash keys (#154)
+│       ├── gme.rs                # game-music-emu, run natively in place of the CrossBridge libgme a game carries
 │       ├── loc.rs                # UI localization (9 languages) + settings.json persistence
 │       ├── loc_ui.rs             # strings of the screens rebuilt on the interface kit (9 languages)
 │       ├── sfx.rs                # which interface sound a press deserves, read from the screen before and after it
+│       ├── sd.rs                 # SD-card durability helper
+│       ├── heapprof.rs           # heap profiler (a dev tool)
 │       ├── ffi/gl.rs             # OpenGL FFI subset (hand-written, no bindgen) + glReadPixels/PACK_ALIGNMENT
 │       └── backend/
 │           ├── render.rs         # SwitchRenderBackend : atlas + UV wrap + GlStateCache + mega-arena +
-│           │                     #   stencil masking INCR/DECR + Glow/DropShadow/Blur/ColorMatrix/Bevel filters +
+│           │                     #   stencil masking INCR/DECR + filters + blend modes + drawTriangles (uvt) +
 │           │                     #   FilterTexturePool TTL + render_offscreen/resolve_sync_handle (BitmapData.draw) + UI overlays
 │           ├── render/kit/       # interface bricks: console fonts + button glyphs (text.rs), SDF shapes (shapes.rs),
 │           │                     #   cover rule (cover.rs), windows (window.rs), scrolling list + Row (list.rs),
@@ -70,44 +94,53 @@ flash-for-switch/
 │           │                     #   a panel's rows in any rectangle (pane.rs),
 │           │                     #   Lucide icon font subset (icons.rs + icons.ttf, built by scripts/make_icon_font.py), theme.rs
 │           ├── render/pages/     # whole screens drawn from the kit: settings, importer, flashpoint, game options, windows
+│           ├── context3d.rs      # Stage3D on the GL backend (#88)
+│           ├── glyphs.rs         # CJK / Unicode glyph atlas
 │           ├── audio.rs          # SwitchAudioBackend (port CpalAudioBackend → libnx audren)
-│           ├── storage.rs        # SwitchStorageBackend (port DiskStorageBackend → sdmc:/flashnx/ flat)
+│           ├── storage.rs        # SwitchStorageBackend (.sol files flat beside the game)
+│           ├── navigator.rs      # SidecarNavigator : multi-file games, serves sibling SWFs from <game>.files/
+│           ├── ui.rs             # SwitchUiBackend : the virtual-keyboard hook, the rest is NullUiBackend
+│           ├── hwserver.rs       # Happy Wheels' level server, answered from the game's own database (#130)
+│           ├── clubpenguin.rs    # Puffle Launch, DJ3000 and Pufflescape keep their saves (#134)
+│           ├── crazypenguin.rs   # Crazy Penguin Catapult keeps its progress
 │           ├── tracing.rs        # Routes Ruffle's tracing events to nxlink stdout
-│           ├── log.rs            # SwitchLogBackend → ruffle_log_cstr
-│           └── navigator.rs       # SidecarNavigator : multi-file games, serves sibling SWFs from <game>.files/
+│           └── log.rs            # SwitchLogBackend → ruffle_log_cstr
 ├── patches/
-│   ├── README.md                 # How to re-apply after git submodule update
+│   ├── README.md                 # what our Ruffle changes and why, and how to re-apply it
+│   ├── ruffle-local.diff         # the full snapshot of the local changes to third_party/ruffle
 │   ├── 0001-mario63-zero-scale-hit-test.patch  # Fix Toad castle #6906
 │   ├── 0002-pixelbender-shaderjob-run-noop.patch  # PixelBender games don't crash
 │   └── 0003-amf-cycle-serialize-crash.patch  # No crash on cyclic SharedObject save
 ├── third_party/
-│   ├── ruffle/                   # git submodule + patches/*.patch applied
+│   ├── ruffle/                   # git submodule, with the local changes above
 │   └── jpeg-decoder-switchfork/  # vendored jpeg-decoder-0.3.2, select_worker → Immediate forced
-├── assets/{icon.jpg, banner.png, cacert.pem, screenshots/, *.nacp}
-└── scripts/{build.sh, build.ps1, setup-env.ps1, setup-env.sh}
+├── tools/bug-report-worker/      # the Cloudflare Worker that turns in-app reports into GitHub issues
+├── assets/                       # icon.jpg, banner.png, flashpoint.png, cacert.pem, screenshots/
+└── scripts/                      # build.sh (+ build.ps1, setup-env), make_standalone.py, patch-rust-src.sh, profiler reports
 ```
 
 **Interface.** Every launcher and pause screen draws through the kit in `backend/render/kit/`: text in the console's shared fonts (`pl`: Standard, NintendoExt for the button glyphs, Chinese Simplified on demand), rasterised at the size it is shown into a per-renderer atlas; rounded panels, rings and shadows from one SDF shader; icons from a Lucide subset compiled into the binary. Colours, sizes and radii live in `kit/theme.rs`. A new screen goes in `render/pages/` and is built from `kit_scroll_rows` / `Row`, `draw_modal_frame`, `draw_confirm`, `Sheet` and `kit_hints*` rather than drawing its own rows; new strings go in `loc_ui.rs`, in all nine languages. The hand-drawn 5x7 font remains only as the fallback when the console fonts cannot be loaded.
 
 A row is a `Row` (`kit/list.rs`): an icon, a label, a control on the right (`Ctrl` in `kit/controls.rs`: a value to read, a value stepped once its row is armed, a choice with every option on show, a switch), and a chevron when A opens another page, or a keyboard when A brings up the Switch keyboard. The chevron is the promise that A goes somewhere; a row without either acts where it is. A choice or a number changes only once A has armed its row: Left and Right then move it (live, in game), A keeps it, B puts back exactly what was there, Up and Down keep it and move on; a switch flips on A, and Left and Right change nothing on a row that is not armed. The armed control is outlined in gold with an arrow on each side (`kit_ctrl_parts`); in game the armed row lives in `pause_values.rs`, in the launcher in `library::Armed`. This answers the classic complaint about console menus, settings changed by a stick pushed slightly sideways on the way down a list (a RetroArch user asking for "button activation everywhere": forums.libretro.com/t/request-friendlier-settings-management/4680; one consistent interaction model, Xbox Accessibility Guidelines 112 and 114). The menu loops also keep each stick and the d-pad to one axis at a time (dominant-axis latch, `nav_filter` in `main.cpp`). Lists wrap on a fresh press and stop under a held direction (`list_step_wrap`).
 
-A side panel is a `Sheet` (`kit/sheet.rs`), described as data and drawn by `kit_sheet_at`: a caption with the path, the title, status chips, the rows in sections, a help box for the focused row, the hints. A Sheet lists every help it can show (`helps`), so its help box is sized once for the page and never moves with the cursor, and a game's name in its title (`title_is_name`) is cut in the middle, where episodes of a series differ. The in-game pause is one at the left edge (`with_pause_sheet` in `render.rs`); a game's options in the launcher are one at the right edge (`library/options_panel.rs`). A row with a chevron opens its page beside the panel rather than over it: the panel folds to a column of icons with the branch marked, the page is uncovered next to it, and B folds it back (`kit_cascade_on`). The pages shared by both doors are built once: Touches et curseur, the shared profiles and the before / after tables in `menu.rs` (`with_touches_view`, `with_profiles_view`, `with_diff_view`), Écran in `render.rs` (`with_screen_view`, from a `ScreenView`; only its zoom differs, the framing mode in game, presets armed by A in the launcher).
+A side panel is a `Sheet` (`kit/sheet.rs`), described as data and drawn by `kit_sheet_at`: a caption with the path, the title, status chips, the rows in sections, a help box for the focused row, the hints. A Sheet lists every help it can show (`helps`), so its help box is sized once for the page and never moves with the cursor, and a game's name in its title (`title_is_name`) is cut in the middle, where episodes of a series differ. The in-game pause is one at the left edge (`with_pause_sheet` in `render.rs`); a game's options in the launcher are one at the right edge (`library/options_panel.rs`). A row with a chevron opens its page beside the panel rather than over it: the panel folds to a column of icons with the branch marked, the page is uncovered next to it, and B folds it back (`kit_cascade_on`). The pages shared by both doors are built once: Controls and cursor, the shared profiles and the before / after tables in `menu.rs` (`with_touches_view`, `with_profiles_view`, `with_diff_view`), Screen in `render.rs` (`with_screen_view`, from a `ScreenView`; only its zoom differs, the framing mode in game, presets armed by A in the launcher).
 
 **Turned games.** When the picture is turned a quarter (`rotation_swaps_axes`), everything drawn over the game is drawn in the game's logical viewport, which is then portrait (720 x 1280). Every in-game surface reads `self.dimensions` and has a layout of its own for it rather than the landscape one squeezed: the controls editor puts the controller over its rows, the key picker stacks the numpad under the main block (`keymap::keyboard_slot`, shared by drawing, touch and navigation), the zoom legend splits over several plates, and the pause panels hug their content.
 
-The Réglages tab is laid out like the console's own System Settings (`library/settings_tab.rs` for its sections, input and flows, `render/pages/settings.rs` for its bricks): the sections in a column on the left, the open section's settings in a pane beside it, changed where they are shown. The game defaults are a panel's rows drawn in that pane (`kit_pane_rows`); a deeper level (the games folder browser, a bug report's game list) opens inside the pane with its path above it, and only questions and the controls editor sit on top of the page.
+The Settings tab is laid out like the console's own System Settings (`library/settings_tab.rs` for its sections, input and flows, `render/pages/settings.rs` for its bricks): the sections in a column on the left, the open section's settings in a pane beside it, changed where they are shown. The game defaults are a panel's rows drawn in that pane (`kit_pane_rows`); a deeper level (the games folder browser, a bug report's game list) opens inside the pane with its path above it, and only questions and the controls editor sit on top of the page.
 
-The UI/Video backends use the `Null*` implementations provided by default by `ruffle_core` (no dedicated file). **Audio** = `SwitchAudioBackend`. **Storage** = `SwitchStorageBackend`. **Navigator** = `SidecarNavigator`: for multi-file games it resolves relative loads (`loadMovie` / `GetURL` into `_levelN`) against the movie URL and reads the sibling SWF from `<game>.files/` on the SD card; the spawned loader futures are pumped once per frame by a `NullExecutor` kept in `State` (after the player lock is released, since they re-lock the player). Genuine network fetches stay rejected.
+Video = Ruffle's software decoder (`ruffle_video_software`). **UI** = `SwitchUiBackend`: the virtual-keyboard hook, everything else delegated to `NullUiBackend`. **Audio** = `SwitchAudioBackend`. **Storage** = `SwitchStorageBackend`. **Navigator** = `SidecarNavigator`: for multi-file games it resolves relative loads (`loadMovie` / `GetURL` into `_levelN`) against the movie URL and reads the sibling SWF from `<game>.files/` on the SD card; the spawned loader futures are pumped once per frame by a `NullExecutor` kept in `State` (after the player lock is released, since they re-lock the player). Genuine network fetches stay rejected.
 
 ### Assets embedded in the `.nro`
 
 | Asset | Format | Dimensions | Usage |
 |---|---|---|---|
 | `assets/icon.jpg` | JPEG baseline sRGB | 256×256 | `.nro` icon picked up by hbmenu / Sphaira via `elf2nro --icon=` ([cpp/Makefile](cpp/Makefile)). |
-| `assets/banner.png` | PNG RGBA | 720×144 (5:1 ratio) | Banner at the top of the library UI: embedded via `include_bytes!` in [rust/src/library.rs](rust/src/library.rs), decoded via the `png` 0.18 crate at boot, uploaded to a GL texture (`upload_rgba_texture`), rendered by `draw_textured_rect` (1 textured quad/frame). ASCII "FLASHNX" fallback if the decode fails. |
-| `assets/cacert.pem` | PEM | — | Mozilla CA bundle for libcurl HTTPS (archive.org import), embedded via `include_bytes!` + written to SD on first boot. |
+| `assets/banner.png` | PNG RGBA | 720×144 (5:1 ratio) | Logo in the launcher's top bar: embedded via `include_bytes!` in [rust/src/library.rs](rust/src/library.rs), decoded with the `png` crate at boot, uploaded once as a GL texture (`upload_rgba_texture`). |
+| `assets/cacert.pem` | PEM | | Mozilla CA bundle for libcurl HTTPS (Flashpoint, archive.org, updates, bug reports), embedded via `include_bytes!` in [rust/src/net.rs](rust/src/net.rs) and written to `sdmc:/switch/FlashNX/cacert.pem` on first boot. |
+| `assets/flashpoint.png` | PNG RGBA | 128 px | The Flashpoint Archive's logo (CC BY 4.0), on the importer's search button, shelf titles and results page. |
 
-`assets/screenshots/` is only used by the README — not embedded in the `.nro`.
+`assets/screenshots/` is only used by the README, not embedded in the `.nro`.
 
 ## Self-contained build: ship one game as its own `.nro` (#106)
 
@@ -255,14 +288,14 @@ What to know before shipping one:
   same name would share those files on one console, so give the game a name of
   its own. That is also why the boot code scans `romfs:/` instead of expecting a
   fixed `game.swf`.
-- **Global settings are read, never written.** UI language and the global
-  REGLAGES defaults come from FlashNX's own `settings.json` (read at boot by
+- **Global settings are read, never written.** UI language and the game
+  defaults of Settings come from FlashNX's own `settings.json` (read at boot by
   `ruffle_loc_init`, as for a forwarder), and the app has no library and no
-  REGLAGES to write it from, so it cannot undo the player's choices. Without
+  Settings tab to write it from, so it cannot undo the player's choices. Without
   FlashNX on the card it starts from the defaults. A player who changes
   FlashNX's defaults, or a later FlashNX that writes that file differently, can
   therefore change how the game starts. What the app does write is the game's
-  own: its saves (`sdmc:/flashnx/saves/`), its play time, and the controls and
+  own: its saves, its play time, and the controls and
   display choices made from its pause, all filed under the `.swf` name.
 - **It stays on the FlashNX version it was made from.** Later fixes reach it
   only when it is made again from a newer `FlashNX.nro`.
@@ -273,11 +306,11 @@ What to know before shipping one:
 - **A launch argument still wins.** A `.swf` passed on the command line (a
   Sphaira forwarder) overrides the embedded game, which is a cheap way to test
   another file against the build without rebuilding it.
-- **QUITTER exits to the HOME menu**, since there is no library to return to.
+- **Quit game exits to the HOME menu**, since there is no library to return to.
 - **The Sphaira `.swf` association is not registered** by a self-contained build:
   it can only play the game it carries.
 - **Size.** The SWF is stored uncompressed, so the `.nro` grows by roughly the
-  size of the game on top of the ~16 MB player. It is read out of the `.nro`
+  size of the game on top of the ~21 MB player. It is read out of the `.nro`
   file at load time, not held in memory before that, so RAM use matches reading
   the same game off the card.
 - **Swapping the game re-runs `elf2nro` on its own.** With a RomFS configured the
@@ -372,7 +405,7 @@ that way, and none of them by reasoning about the format.
 
 # 2. NETLOAD (Switch: Homebrew Menu → Y to switch to netloader)
 nxlink -s -p FlashNX/FlashNX.nro cpp/FlashNX.nro
-#   The netloader does NOT run from RAM — it WRITES the received .nro to the SD
+#   The netloader does NOT run from RAM: it WRITES the received .nro to the SD
 #   card under the hbmenu root (sdmc:/switch) and runs it from there. Without
 #   `-p`, nxlink sends just the basename → it lands as sdmc:/switch/FlashNX.nro
 #   (loose) and overwrites any installed copy there. `-p FlashNX/FlashNX.nro`
@@ -380,14 +413,14 @@ nxlink -s -p FlashNX/FlashNX.nro cpp/FlashNX.nro
 #   `-s` keeps the terminal attached to the Switch's stdout.
 ```
 
-> ⚠️ `scripts/build.sh` is **the only supported build path**. Do not call
+> `scripts/build.sh` is **the only supported build path**. Do not call
 > `cargo build --target aarch64-unknown-linux-gnu` (wrong target → libc
 > `target_env=gnu` failure). The correct target (`aarch64-nintendo-switch-freestanding`,
 > tier-3, build-std) is provided by `rust/.cargo/config.toml`; build.sh runs
 > `cargo build` without `--target`. The root `Makefile` and `build.ps1` are just
 > thin wrappers around build.sh.
 
-> 💡 The `-s` flag of `nxlink` keeps the terminal attached to the Switch's stdout:
+> The `-s` flag of `nxlink` keeps the terminal attached to the Switch's stdout:
 > that's where the perf heartbeat (`f1234: fps=… tick=…ms
 > render=…ms …`) and the `SLOW f…` lines from the slow-frame detector show up (see
 > [rust/src/lib.rs](rust/src/lib.rs) `render_frame_with_dt`).
@@ -400,17 +433,13 @@ The Makefile has `libruffle_switch.a` as an explicit dependency of the `.elf`, s
 
 ## Testing on Switch
 
-1. Copy your `.swf` files to the SD card in **`sdmc:/flashnx/`** (or wherever you pointed SETTINGS > GAMES FOLDER). Any file name works. The legacy `sdmc:/ruffle/` is also scanned for backward-compat. At boot the `.nro` opens the **FlashNX library**: list of detected `.swf` files with banner + per-game color chip.
-   - **LOCAL inputs**: up/down = navigate (D-pad **or left stick or right stick** — **hold to scroll fast**), **A** = PLAY, **X** = OPTIONS (TOUCHES + RENAME + BACK), **Y** = toggle to REMOTE mode (archive.org import), **−** = quit the `.nro`.
-   - **REMOTE mode**: **A** = enter an archive.org URL via the soft keyboard (`swkbd`); on DistantIdle the history is shown, **L/R** cycle through it, **ZR** = directly fetch the displayed URL without reopening the keyboard. On the remote file list, an `OK` badge next to the ones already on SD, **A** starts the download (silent no-op on the `OK` ones). Live progress bar, **B** cancels in progress.
-   - **Empty state**: if the SD card is empty, the library shows "NO GAME" + instructions on where to put the `.swf` files. **Y** lets you go to REMOTE to download.
-   - **Ultimate fallback** (library init fail): `ruffle_init` with a 43-byte embedded SWF (red background). The `.nro` never refuses to boot.
-2. Switch in **netloader** mode: Homebrew Menu → `Y` (or `R` on older versions).
+1. Copy `.swf` files to **`sdmc:/flashnx/`**, or to the folder chosen in Settings › Library › Games folder (the legacy `sdmc:/ruffle/` is still scanned). At boot the `.nro` opens the launcher; the bottom of each screen shows what the buttons do. A game that cannot be read is replaced by a 43-byte embedded SWF (a red stage), with the path that failed written over it: the `.nro` never refuses to boot.
+2. Switch in **netloader** mode: Homebrew Menu, then `Y`.
 3. PC: `nxlink -s -p FlashNX/FlashNX.nro cpp/FlashNX.nro`.
 
-**In-game controls** (default platformer binding; remappable via TOUCHES):
+**In-game controls** (the default map, `keymap::FALLBACK_BINDINGS`; the pause menu changes it for each game):
 
-| Joycon | Flash action |
+| Switch | Flash |
 |---|---|
 | A | Space (main jump) |
 | B | Z (alt jump) |
@@ -419,20 +448,21 @@ The Makefile has `libruffle_switch.a` as an explicit dependency of the `.elf`, s
 | Left stick / D-pad | Arrows |
 | **Right stick** | **Mouse cursor** (visible crosshair) |
 | **ZR** or **touchscreen** | **Mouse click** |
-| R | Enter ("Press Start") |
-| L | Escape |
+| ZL | Right click |
+| R, SR | Enter ("Press Start") |
+| L, SL | Escape |
 | Plus | P (standard pause key) |
-| **Minus** | **Opens the pause menu** (RESUME / TOUCHES / RESTART / QUIT) |
+| **Minus** | **Opens the pause menu** |
 
-In the pause menu: D-pad **or either stick** to navigate (a held direction scrolls and stops at the ends; a fresh Up on the first row goes to the last), **A** acts on a row or arms a setting (Left and Right then change it, live, **A** keeps it, **B** puts back what was there), **B** goes back a level, **Minus** resumes the game from any page. **"QUIT" returns to the FlashNX library** (from the library, **−** = exit the `.nro`). "RESTART" reloads the SWF from scratch (keeps the `.sol` files), "TOUCHES" opens the controls page and its editor.
+In the pause menu: D-pad **or either stick** to navigate (a held direction scrolls and stops at the ends; a fresh Up on the first row goes to the last), **A** acts on a row or arms a setting (Left and Right then change it, live, **A** keeps it, **B** puts back what was there), **B** goes back a level, **Minus** resumes the game from any page. **Quit game** returns to the launcher, **Restart game** reloads the SWF from scratch (the `.sol` saves stay), **Controls and cursor** opens the controls page and its editor.
 
 ## Key customization
 
-Two ways — the in-game editor is by far the simplest.
+Two ways; the in-game editor is by far the simplest.
 
-### In-game "TOUCHES" editor (recommended)
+### The in-game editor (recommended)
 
-From the pause menu (**Minus** in game) or from a game's options in the library (**+** on its cover), open **Touches et curseur**, then **Modifier les touches**. The editor draws the controller with one row per button beside it (under it when the game is turned), and lights the selected button in both places. **A** on a row opens a PC keyboard: any of the 88 Flash keys, a mouse click, the Switch keyboard, or nothing. **X** goes from player 1 to player 4 and back, **Y** opens the console's controller screen, **L** and **R** switch between the Normal layer and the four combo layers (hold ZL, ZR, L or R in game), **ZR** opens the shared profiles, **B** goes back.
+From the pause menu (**Minus** in game) or from a game's options in the library (**+** on its cover), open **Controls and cursor**, then **Edit controls**. The editor draws the controller with one row per button beside it (under it when the game is turned), and lights the selected button in both places. **A** on a row opens a PC keyboard: any of the 88 Flash keys, a mouse click, the Switch keyboard, or nothing. **X** goes from player 1 to player 4 and back, **Y** opens the console's controller screen, **L** and **R** switch between the Normal layer and the four combo layers (hold ZL, ZR, L or R in game), **ZR** opens the shared profiles, **B** goes back.
 
 Players 2 to 4 (issues #40 and #128) are controllers No2 to No4, each with its own map in the same file (`bindings_p2` to `bindings_p4`, `combo_layers_p2` to `combo_layers_p4`); a profile shared before players 3 and 4 existed reads as their defaults. Only player 1's `-` is the pause: for players 2 to 4 it is a button like any other, with its own row. A Joy-Con given to a player alone is held on its side, and the console reports it as if upright: `cpp/src/pad_read.cpp` reads the pads like libnx's `padUpdate` and turns each lone Joy-Con first (the same tables as devkitPro's SDL and RetroArch): its four face buttons become A B X Y by their place, its stick and push the left stick's, while SL, SR and its small button (- or +) stay what they are, except player 1's + on a right Joy-Con in game, which is its `-` and opens the pause (the launcher, with no pause, keeps it +, Options). The controls editor draws the controller each player holds (`keymap::PadLayout`, read through `flashnx_player_pad_kind`): the Pro controller, or the Joy-Con on its side with only its rows, its four buttons named by place with the font's round triangle buttons; the cursor stays on the same button when the controller changes (`menu::sync_pad_slots`). In menus (the launcher, the pause) a lone Joy-Con's SL / SR are L / R and its trigger is ZL or ZR (`PAD_FLAG_MENU`, `pad_lone_menu`), to page tabs and layers, walk HOME's shelves and open the shared profiles; in the game that trigger sits on a bit of its own (`PAD_LONE_ZL` / `PAD_LONE_ZR`) that no binding reads, as the editor shows no row for it. A map with no SL or SR takes its own L and R for them when it is loaded (`keymap::merge_defaults_into`), the defaults only when it has no L or R either, and a shared profile is previewed the same way. Player 1 on a lone Joy-Con pushes the stick in to switch it to the cursor, where A clicks, the cursor then drawn in gold; when the push has a key of the player's own, a short push sends it and a push held half a second switches. The controller screen is libnx's `hidLaShowControllerSupport`, for four players.
 
@@ -443,11 +473,11 @@ Each binding applies at once (no need to RESTART) and is saved to **`sdmc:/flash
 The `.nro` reads / writes JSON files on the SD card.
 
 **Lookup hierarchy** (first hit wins):
-1. `sdmc:/flashnx/<basename>.keymap.json` — per-game override
-2. `sdmc:/ruffle/<basename>.keymap.json` — legacy backward-compat
-3. `sdmc:/flashnx/keymap_default.json` — global default chosen by you
-4. `sdmc:/ruffle/keymap_default.json` — legacy
-5. Hardcoded fallback in the `.nro` — the table above
+1. `sdmc:/flashnx/<basename>.keymap.json`: per-game override
+2. `sdmc:/ruffle/<basename>.keymap.json`: legacy backward-compat
+3. `sdmc:/flashnx/keymap_default.json`: global default chosen by you
+4. `sdmc:/ruffle/keymap_default.json`: legacy
+5. Hardcoded fallback in the `.nro`: the table above
 
 On first boot, if no `keymap_default.json` exists anywhere, the `.nro` writes it to `sdmc:/flashnx/keymap_default.json` with the hardcoded fallback.
 
@@ -464,85 +494,84 @@ On first boot, if no `keymap_default.json` exists anywhere, the `.nro` writes it
 }
 ```
 
-**Supported Switch buttons**: `A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `Plus`, `Up`/`Down`/`Left`/`Right` (D-pad), `StickLUp`/`StickLDown`/`StickLLeft`/`StickLRight`. Buttons not listed = unbound. `Minus` is reserved for the pause menu. `ZR` is reserved for the in-game mouse click (available in the library in REMOTE mode for fetch-without-keyboard).
+**Switch buttons**: `A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `Plus`, `SL`, `SR`, `Up`/`Down`/`Left`/`Right` (D-pad), `StickLUp`/`StickLDown`/`StickLLeft`/`StickLRight`, `StickRUp`/`StickRDown`/`StickRLeft`/`StickRRight` (binding any of these turns the right stick from the cursor into keys), `StickLPress`/`StickRPress`. A value is a Flash key name, `Left click` or `Right click`. Buttons not listed are unbound. Player 1's `Minus` is reserved for the pause menu.
 
-On each boot the `.nro` logs the final resolution via nxlink (`keymap: resolved 16 bindings: A=1 B=8 ...`).
+## Display name (Rename)
 
-## Display name customization (RENAME)
+To rename a game **without touching the `.swf` file** (saves and controls stay attached to it):
 
-To rename a game **without touching the physical `.swf` file** (saves + keymap stay stable):
+1. In the library, open the game's options (**+**), then **Rename**.
+2. The Switch keyboard opens with the current name: edit it.
+3. Confirming writes `<basename>.meta.json` beside the game, with `{"display_name": "..."}`. An empty name deletes that file, and the game goes back to its file name.
 
-1. In the library, select the game, **X** = OPTIONS → **RENAME** + A.
-2. swkbd opens pre-filled with the current name — edit it.
-3. Submit → writes `sdmc:/flashnx/<basename>.meta.json` with `{"display_name": "..."}`. Empty field = deletes the sidecar = back to the basename.
-
-The library reads this sidecar on every SD scan. The metadata panel still shows `[basename.swf]` in small text. **Steam/ScummVM/iTunes pattern**: display alias only. `.sol` saves, keymap and SharedObject URLs (`http://flashforswitch.local/<basename>`) stay stable.
+The library reads this sidecar on every SD scan. It is a display alias only (the Steam / ScummVM / iTunes pattern): the `.sol` saves, the controls and the SharedObject URLs (`http://flashforswitch.local/<basename>`) keep the file name.
 
 ## SD card layout
 
-Everything lives **flat** in `sdmc:/flashnx/`:
+Everything lives **flat** in the games folder, `sdmc:/flashnx/` unless Settings › Library › Games folder moved it (the choice itself is kept in `sdmc:/switch/FlashNX/games_dir`):
 
 ```
 sdmc:/flashnx/
 ├── Super_Mario_63_2010.swf                           ← the game itself
-├── Super_Mario_63_2010.swf.keymap.json               ← per-game keymap
+├── Super_Mario_63_2010.png                           ← its cover, when one was put there
+├── Super_Mario_63_2010.swf.keymap.json               ← per-game controls
+├── Super_Mario_63_2010.swf.prefs                     ← per-game display mode, zoom, cursor speed
 ├── Super_Mario_63_2010.swf.meta.json                 ← display_name (rename)
-├── Super_Mario_63_2010.swf.<SaveName>.sol            ← save (flat)
+├── Super_Mario_63_2010.swf.<8 hex>.<SaveName>.sol    ← a save (flat)
 ├── Garfield's Scary Scavenger Hunt.files/            ← companion SWFs for a multi-file game (loaded on demand)
 │   ├── top.swf
 │   └── scavengerhunttitle.swf, books.swf, ...
-├── keymap_default.json                               ← global default keymap (edited via + → DEFAULT CONTROLS)
-├── settings.json                                     ← UI language (EN/FR/ES/RU), set via + → LANGUAGE
+├── covers/                                           ← covers fetched from Flashpoint
+├── keymap_default.json                               ← default controls (Settings › Game defaults)
+├── settings.json                                     ← language and the other settings
+├── favorites.json, tags.json, playtime.json          ← favourites, folders, play time
 └── ...
 ```
 
-The **`+` button** in the library opens a global Settings modal: **DEFAULT CONTROLS** (edits `keymap_default.json` with the same editor as the per-game TOUCHES screen) and **LANGUAGE** (writes `settings.json`; auto-detected from the console language on first boot — see [rust/src/loc.rs](rust/src/loc.rs)).
+The **Settings** tab holds the global choices: the default controls (`keymap_default.json`, with the same editor as in game), the language (auto-detected from the console's on first boot, see [rust/src/loc.rs](rust/src/loc.rs)), the games folder and the rest of `settings.json`.
 
 **Backward-compat**: files in the old `sdmc:/ruffle/` are detected and used (scan + read-fallback). Saves in the old nested tree `sdmc:/ruffle/saves/<host>/<basename>/<sol>.sol` are read and then automatically migrated to the flat path on the next save.
 
-**Multi-file games** (companion `<game>.files/` folder): a game that loads other SWFs (`loadMovie` / `GetURL` into `_levelN`) reads them from `sdmc:/flashnx/<game-stem>.files/`. For `Foo.swf` that is `Foo.files/`, and a relative load of `top.swf` resolves to `Foo.files/top.swf`. Per-game (not flat) so two games can each ship their own `top.swf` without colliding. Sourcing the companions for a Flashpoint game: they are usually NOT in the db-api GameZIP (`/get?id=` may return only the main SWF). The full set lives in the Legacy htdocs, served public at `https://infinity.unstable.life/Flashpoint/Legacy/htdocs/<host>/<path>/<file>`. **Auto-fetched on download**: `gamezip::fetch_siblings` (called from `finish_gamezip`) does this automatically when a game is downloaded via the Flashpoint search (X), so no manual step is needed for that path. It derives the htdocs base from the GameZIP entry path, scans the main SWF for `.swf` references, fetches each into `.files/`, and follows companions breadth-first (a companion that loads further SWFs is scanned too). Manual placement is only needed for games added another way (URL import, hand-copied). See [rust/src/backend/navigator.rs](rust/src/backend/navigator.rs) and [rust/src/sources/gamezip.rs](rust/src/sources/gamezip.rs).
+**Multi-file games** (companion `<game>.files/` folder): a game that loads other SWFs (`loadMovie` / `GetURL` into `_levelN`) reads them from `sdmc:/flashnx/<game-stem>.files/`. For `Foo.swf` that is `Foo.files/`, and a relative load of `top.swf` resolves to `Foo.files/top.swf`. Per-game (not flat) so two games can each ship their own `top.swf` without colliding. Sourcing the companions for a Flashpoint game: they are often NOT in the GameZIP, which may hold only the main SWF. The full set lives in the Legacy htdocs, served public at `https://infinity.unstable.life/Flashpoint/Legacy/htdocs/<host>/<path>/<file>`. **Auto-fetched on download**: `gamezip::fetch_siblings` (called from `finish_gamezip`) does this automatically when a game is downloaded via the Flashpoint search (X), so no manual step is needed for that path. It derives the htdocs base from the GameZIP entry path, scans the main SWF for `.swf` references, fetches each into `.files/`, and follows companions breadth-first (a companion that loads further SWFs is scanned too). Manual placement is only needed for games added another way (URL import, hand-copied). See [rust/src/backend/navigator.rs](rust/src/backend/navigator.rs) and [rust/src/sources/gamezip.rs](rust/src/sources/gamezip.rs).
 
 **System files** (in the homebrew folder):
-- `sdmc:/switch/FlashNX/cacert.pem` — Mozilla CA bundle for HTTPS
-- `sdmc:/switch/FlashNX/distant_history.json` — archive.org URL history (persisted)
-- `sdmc:/switch/ruffle-crash.log` — replay of the last native crash (seen at the next boot via nxlink)
+- `sdmc:/switch/FlashNX/cacert.pem`: Mozilla CA bundle for HTTPS
+- `sdmc:/switch/FlashNX/distant_history.json`: the addresses typed in the web-address import
+- `sdmc:/switch/FlashNX/tiles/`: one `<id>.cfg` per HOME-menu tile, holding the game's path
+- `sdmc:/switch/ruffle-crash.log`: replay of the last native crash (seen at the next boot via nxlink)
 
 ## Known limitations
 
-For playing common AS1/AS2 SWFs, it's functionally near-complete. Honest inventory of what's left.
+For playing AS1/AS2 SWFs it is functionally near-complete. What is left:
 
 ### Rendering (backend)
 
 | Missing | Impact |
 |---|---|
-| **Filters** GradientGlow / GradientBevel / Convolution / DisplacementMap | Dropped (passthrough). Done: ColorMatrix / Blur / Glow / DropShadow / Bevel. |
-| **`BitmapData.draw()`**: clear-transparent (no composite over the existing content), temp texture per call (no pool) | OK for the tile-engine pattern (SMWF), not faithful for all BitmapData uses. |
-| **Blend modes** Alpha / Erase (need layer tracking); nested blend (non-recursive offscreen FBO) | Trivial (Add/Screen…) and Complex (Multiply/Overlay…) are done. |
+| **Filters** GradientGlow / GradientBevel / Convolution | Dropped (passthrough). Done: ColorMatrix / Blur / Glow / DropShadow / Bevel / DisplacementMap. |
+| **Blend modes** Alpha / Erase (need layer tracking) | Drawn as Normal. The others are done, inside a `BitmapData.draw` too. |
 | **Filter perf in menu transitions** (N FBO passes/frame) | Hiccups on heavily filtered menus (Mario 63). Bounded by budget/frame + pool TTL. Real fix = batching the passes. |
-| **Context3D / Stage3D** (AS3) | Implemented since v1.8.0: AGAL shaders are translated to GLSL ES and run on the GL backend. |
 | **PixelBender** (AS3 `Shader` / `ShaderFilter` / `ShaderJob`) | No GL execution (wgpu-only upstream). Degrades gracefully: `compile_pixelbender_shader` returns a parsed-shader handle so AVM2 construction succeeds, the renderer skips `Filter::ShaderFilter`, `ShaderJob` no-ops (patch 0002). The effect is absent but the game runs (e.g. The Terminal). |
+| **Stage3D** beyond what Starling uses | [rust/src/backend/context3d.rs](rust/src/backend/context3d.rs) runs a back buffer, buffers, textures, AGAL programs (translated to GLSL), blending, scissor and `drawTriangles`; cube maps, mip levels, anti-aliasing and multiple render targets are not there. |
 
 ### Ruffle core (out of our scope)
 
 - **Perf of heavy games**: what is left is mostly script execution. AS3 is compiled to native ARM code (a baseline JIT, see `patches/README.md`), AS2 still runs in Ruffle's interpreter, and the pause menu's OVERCLOCK (AUTO by default) raises the CPU when a game falls behind. Two known walls: physics-heavy AS3 (Box2D) is bound by memory accesses to Ruffle's objects, and games that draw into a BitmapData and read it back every frame pay a GPU round trip (Super Bowser World).
-- **AS3 / AVM2** — partially supported by Ruffle, worse perf (no JIT). `AS3` badge in the library.
 
 ### Platform / distribution
 
-- **Savestate** — knowingly skipped: Ruffle does not expose a `Player::serialize()` (the state is a `gc-arena` graph). A real savestate = a ~2-week upstream effort. The native `.sol` saves work.
-- **Library** — Deleting a game (with confirm), sorting, box art: not implemented.
-- **hb-app.store packaging** + **extended user documentation** — for wider distribution.
-- **Home menu forwarders** — doc-only ([Sphaira](https://github.com/ITotalJustice/sphaira) generates the NSP, no code on our side). ⚠️ Forwarders look like games to Nintendo: safe only on emuNAND.
+- **Savestate**: knowingly skipped. Ruffle does not expose a `Player::serialize()` (the state is a `gc-arena` graph). A real savestate = a ~2-week upstream effort. The native `.sol` saves work.
+- **HOME-menu tiles** are installed titles and need signature patches. Like any forwarder, they look like games to Nintendo: safest on emuNAND.
 
 ## Constraints / facts to keep in mind
 
-- **Pure interpreted AS2** (e.g. Mario 63) → AVM2 JIT not needed, Horizon `jit:u` service not required.
+- **JIT memory**: the AVM2 JIT gets its code memory from libnx's `jitCreate` and needs the CodeMemory type, which hbloader provides on Mesosphère ([cpp/src/flashnx_jit.c](cpp/src/flashnx_jit.c)). Without it the JIT stays off and AS3 runs in Ruffle's interpreter, like AS1/AS2 always do.
 - **Ruffle deps**: `cpal`/`reqwest`/`tokio`/`wgpu` are **not** in `ruffle_core`, only in `ruffle_desktop` → nothing to neutralize. `flate2` workspace default = `miniz_oxide` (pure Rust). Everything links directly.
 - **libnx FFI used**:
-  - HID: `padConfigureInput`/`padInitializeDefault`/`padUpdate`/`padGetButtonsDown/Up`/`padGetStickPos`/`hidInitializeTouchScreen`/`hidGetTouchScreenStates` (in `cpp/src/main.cpp`)
-  - Applet: `appletMainLoop`, `nwindowGetDefault`, `appletSetCpuBoostMode(FastLoad)`. The suspend/resume cycle (home button, sleep) is handled implicitly by `appletMainLoop` — no `appletHook` hooks needed in practice.
+  - HID: `padConfigureInput`/`padInitializeDefault`/`padUpdate`/`padGetButtonsDown/Up`/`padGetStickPos`/`hidInitializeTouchScreen`/`hidGetTouchScreenStates` (in `cpp/src/main.cpp`; the pads themselves are read by `cpp/src/pad_read.cpp`)
+  - Applet: `appletMainLoop`, `nwindowGetDefault`, `appletSetCpuBoostMode`, and `appletHook` (in `main.cpp` and `ruffle_bridge.cpp`).
   - Socket: `socketInitializeDefault`, `nxlinkStdio` (network stdout)
-  - FS: `sdmc:/...` auto-mounted by the libnx crt0 → `std::fs::read` works from Rust (except `read_dir` which is buggy — hence the C++ `opendir`/`readdir` scan)
+  - FS: `sdmc:/...` auto-mounted by the libnx crt0 → `std::fs::read` works from Rust (except `read_dir` which is buggy, hence the C++ `opendir`/`readdir` scan)
   - Thread: `threadCreate`/`threadStart`/`threadWaitForExit`/`threadClose` (GL worker + audio worker)
   - System: `svcGetInfo` (RAM via `ruffle_query_ram`), `armGetSystemTick` (real dt pacing)
   - Audio: `audrenInitialize`/`audrvCreate`/`audrvVoiceInit`/`audrvVoiceAddWaveBuf`/`audrvUpdate`/… (cf. [cpp/src/audio.cpp](cpp/src/audio.cpp))
@@ -551,16 +580,16 @@ For playing common AS1/AS2 SWFs, it's functionally near-complete. Honest invento
 
 ## Toolchain
 
-- **devkitPro** in `C:\devkitPro\` with packages `switch-dev`, `switch-mesa`, `switch-glm`, `switch-glad`, `switch-curl`, `switch-mbedtls`.
-- **Rust**: toolchain pinned via `rust/rust-toolchain.toml` → `nightly-x86_64-pc-windows-gnu` + `rust-src` (GNU host required — MSVC breaks the build scripts without Visual Studio Build Tools).
-- **MinGW-w64** via `scoop install mingw` — for `dlltool.exe` which Rust nightly GNU ships in a buggy state. `scripts/build.sh` adds `~/scoop/apps/mingw/current/bin` to the PATH before `cargo build`.
+- **devkitPro** in `C:\devkitPro\` with packages `switch-dev`, `switch-mesa`, `switch-curl`, `switch-mbedtls`, `switch-zlib` (the libraries `cpp/Makefile` links).
+- **Rust**: toolchain pinned via `rust/rust-toolchain.toml` → `nightly-x86_64-pc-windows-gnu` + `rust-src` (GNU host required: MSVC breaks the build scripts without Visual Studio Build Tools).
+- **MinGW-w64** via `scoop install mingw`, for `dlltool.exe` which Rust nightly GNU ships in a buggy state. `scripts/build.sh` adds `~/scoop/apps/mingw/current/bin` to the PATH before `cargo build`.
 - **`third_party/jpeg-decoder-switchfork/`**: patched fork of `jpeg-decoder` 0.3.2 (`select_worker` always returns `Immediate`), referenced via `[patch.crates-io]` in `rust/Cargo.toml`. Without it, JPEGs > 128×128 px spawn a `std::thread` that crashes the newlib pthread shim.
 
 ### rust-src patches to re-apply after each `rustup update`
 
 > **Shortcut**: `bash scripts/patch-rust-src.sh` re-applies both patches below (idempotent, safe to re-run) and runs `cargo clean` if anything changed. Run it after any `rustup update` / toolchain reinstall, then `bash scripts/build.sh`.
 
-**Patch 1** — `…\nightly-x86_64-pc-windows-gnu\lib\rustlib\src\rust\library\std\build.rs`: add after the line `|| (target_vendor == "nintendo" && target_env == "newlib")`:
+**Patch 1**: `…\nightly-x86_64-pc-windows-gnu\lib\rustlib\src\rust\library\std\build.rs`: add after the line `|| (target_vendor == "nintendo" && target_env == "newlib")`:
 
 ```rust
 || (target_vendor == "nintendo" && target_os == "horizon")
@@ -568,7 +597,7 @@ For playing common AS1/AS2 SWFs, it's functionally near-complete. Honest invento
 
 Without it, stdlib compiles in `restricted_std` mode → all the std crates from crates.io (memchr, num-traits, thiserror…) refuse to compile.
 
-**Patch 2** — `…\nightly-x86_64-pc-windows-gnu\lib\rustlib\src\rust\library\std\src\hash\random.rs`: wrap the body of `RandomState::new()` in a cfg-switch:
+**Patch 2**: `…\nightly-x86_64-pc-windows-gnu\lib\rustlib\src\rust\library\std\src\hash\random.rs`: wrap the body of `RandomState::new()` in a cfg-switch:
 
 ```rust
 pub fn new() -> RandomState {
@@ -598,7 +627,7 @@ Without it, `HashMap::new()` then `.insert()` crashes on hardware (the lazy stdl
 
 - Atmosphère-modded Switch.
 - nxlink for network stdout (debug) + netloader (push `.nro` over WiFi).
-- SD: copy the `.nro` to `sdmc:/switch/FlashNX.nro` for SD mode (not required if netloading).
+- SD: copy the `.nro` to `sdmc:/switch/FlashNX/FlashNX.nro` for SD mode (not required if netloading).
 - SWFs looked up first in `sdmc:/flashnx/` (see "Testing on Switch").
 
 ## References

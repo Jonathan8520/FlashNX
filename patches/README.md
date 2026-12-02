@@ -17,7 +17,7 @@ done
 
 ### 0001-mario63-zero-scale-hit-test.patch
 
-**Fix Phase 2.4.a — missing Toad castle (issue #6906).**
+**Fixes the missing Toad castle in Mario 63 (issue #6906).**
 
 Adds a zero-determinant matrix guard in `hit_test_bounds` and
 `hit_test_shape` of `core/src/display_object.rs`. Without this patch, Mario 63
@@ -26,8 +26,7 @@ breaks the logic chain: Toad NPC not instantiated, Mario floating in
 the void, progression blocked.
 
 To be submitted as an upstream PR to revive and close #6906 for good.
-The patch is also useful to any other Ruffle frontend (Web, desktop) — the
-Adobe Flash Player parity is correct.
+The patch is also useful to any other Ruffle frontend (Web, desktop): it matches Adobe Flash Player.
 
 ### 0002-pixelbender-shaderjob-run-noop.patch
 
@@ -54,8 +53,8 @@ so a hard error there silently broke all input.
 (`object_table`) only AFTER recursing into an object, so a SharedObject with a
 circular reference recurses forever: a stack overflow (crash) for a simple
 cycle, or exponential re-serialization (hang) for a branching one. This patch
-detects cycles up front — a thread-local set of the objects currently on the
-serialization stack, keyed by `as_ptr` — and returns `None` for a back-reference
+detects cycles up front (a thread-local set of the objects currently on the
+serialization stack, keyed by `as_ptr`) and returns `None` for a back-reference
 instead of recursing, plus a depth backstop for pathological acyclic nesting.
 The `.sol` save drops the cyclic back-pointer (slightly lossy) but is finite and
 valid. Validated on Hemp Tycoon, which crashed when planting (it flushes a
@@ -69,7 +68,7 @@ only complete record. Several fixes live there without a numbered patch,
 because their file already carries unrelated local changes that a standalone
 `.patch` would duplicate. The notable ones:
 
-**`core/src/character.rs` — decoded-bitmap budget, and `decode_or_stand_in`.**
+**`core/src/character.rs`: decoded-bitmap budget, and `decode_or_stand_in`.**
 
 The budget refuses a bitmap once the movie's decoded-bitmap allowance is
 spent, so a huge SWF loses sprites instead of the process losing its heap.
@@ -98,7 +97,7 @@ stand-in is deliberate and `None` is not an option: `clone_sprite` in
 `avm1/globals/movie_clip.rs` unwraps that `Option`, so returning `None` would
 merely move the panic to `duplicateMovieClip`.
 
-**`core/src/bitmap/operations.rs` — backport of upstream ruffle#23870.**
+**`core/src/bitmap/operations.rs`: backport of upstream ruffle#23870.**
 
 `hit_test_point` treats an `alpha_threshold` of 0 as 1, as Flash does. With 0,
 a fully transparent pixel counted as a hit, so Super Smash Flash 2's
@@ -162,7 +161,7 @@ cacheAsBitmap in the main render. Defaults unchanged. They ruled out both
 paths for the SSF2 invisible floors before the upstream ticket was found.
 
 **`core/src/frame_lifecycle.rs`, `display_object.rs`, `orphan_manager.rs`,
-`display_object/movie_clip.rs` — inner gotos skip unchanged orphans.**
+`display_object/movie_clip.rs`: inner gotos skip unchanged orphans.**
 
 Follow-up: an orphan mark epoch (`ORPHAN_MARK_EPOCH`, bumped whenever a tree
 other than the stage's gets marked or an object joins the orphan list).
@@ -191,7 +190,7 @@ harness) and `movieclip_hittest` (patch 0001, deliberate). On SSF2: 99.8 % of
 orphan walks skipped, first fight loads in 6.4 s instead of 12.6-16.6 and
 runs at 45-60 fps instead of 9-23.
 
-**`core/src/display_object/graphic.rs` — static shapes registered on first
+**`core/src/display_object/graphic.rs`: static shapes registered on first
 draw.**
 
 Upstream registers every DefineShape with the renderer while the movie
@@ -274,7 +273,7 @@ out: the callee's flags and parameter kinds kept in its `Method` for
 `fast_call`, and a return of a value of the declared type without
 `coerce_to_type`: nothing measurable (their reads went 0.32 -> 0.16 ms).
 
-**`core/src/display_object/movie_clip.rs`, `core/src/context.rs` — the
+**`core/src/display_object/movie_clip.rs`, `core/src/context.rs`: the
 movie's own script timeout.**
 
 Upstream reads the `ScriptLimits` tag's timeout and drops it, so every movie
@@ -287,7 +286,7 @@ never below the 15 s default, capped at 60 s since the timeout is the only
 bound on how long a stuck script freezes the console, largest value seen
 wins so a SWF loaded later cannot lower it.
 
-**`core/src/player.rs` — GC and frame-pacing probes.**
+**`core/src/player.rs`: GC and frame-pacing probes.**
 
 `flashnx_gc_probe` publishes, per host frame, the number of SWF frames the
 tick actually ran, the collector phase, the arena's total allocation and the
@@ -296,7 +295,7 @@ microseconds spent inside the collector. Added to settle whether a periodic
 newlib's `free`. Diagnostic only, and a candidate for removal once the
 allocator work is finished.
 
-**`core/src/avm1/object_reference.rs` + `display_object/movie_clip.rs` — the
+**`core/src/avm1/object_reference.rs` + `display_object/movie_clip.rs`: the
 clip-reference cache.**
 
 Every time a MovieClip lands on the AVM1 stack (a register or `this` pushed,
@@ -313,8 +312,8 @@ pointer. On Super Mario 63's world 8 it took the frame from 57 to 37 ms and the
 collector from 8.4 to 0.8 ms (A/B in one session, 2026-09-23). FlashNX turns
 it off only for an `mcref.off` marker on the SD card.
 
-**`core/src/player.rs`, `avm1/activation.rs`, `avm2/activation.rs` — the pause
-inside a computing frame; `backend/navigator.rs` — loads one at a time.**
+**`core/src/player.rs`, `avm1/activation.rs`, `avm2/activation.rs`: the pause
+inside a computing frame; `backend/navigator.rs`: loads one at a time.**
 
 A script can hold one frame for up to 60 s (the timeout a movie may ask for),
 and FlashNX draws its pause between frames: `-` did nothing for that long
@@ -331,7 +330,7 @@ asked: Dragon City loads some thirty files in a row there, and a pause asked
 meanwhile now opens between two of them. With no hook set, and with `run`,
 everything behaves as upstream.
 
-**`core/src/avm2/globals/array.rs`, `avm2/value.rs` — `sortOn` on one field,
+**`core/src/avm2/globals/array.rs`, `avm2/value.rs`: `sortOn` on one field,
 `join` of one element, number formatting.**
 
 Measured on 3D Mario Racing (2026-10-15, `as3prof`), a software 3D engine
@@ -348,7 +347,7 @@ only in the exponent branch that uses it (two `powf` per number before).
 The race went from 83.5 to 75.4 ms of AS3 per frame (medians at 1785 MHz,
 two sessions); the Array, Number and Vector tests pass.
 
-**`core/src/avm2/activation_jit.rs` — helper counts, behind `flashnx_instr`.**
+**`core/src/avm2/activation_jit.rs`: helper counts, behind `flashnx_instr`.**
 
 The `jit:` line of measuring builds ends with `helpers N [...]`: how many
 times compiled code ran each op kind through its interpreter helper since
@@ -438,7 +437,7 @@ The measuring build also counts, on the `census:` line, the movies each
 `SwfMovie` constructor made since boot and the clips emptied since the last
 line, by path (`FLASHNX_EMPTIED`), which is what found this.
 
-**`core/src/avm1/activation.rs`, `display_object/container.rs` — AVM1
+**`core/src/avm1/activation.rs`, `display_object/container.rs`: AVM1
 profiling, behind the `flashnx_instr` feature.**
 
 Per-action exclusive time and count (a called function's body is charged to

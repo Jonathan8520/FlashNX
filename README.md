@@ -5,7 +5,8 @@
 <p align="center">
   <strong>Play Flash games on your Nintendo Switch.</strong><br>
   FlashNX runs <code>.swf</code> games (ActionScript 1, 2 and much of 3) and downloads them for you from the Flashpoint Archive.<br>
-  Powered by <a href="https://github.com/ruffle-rs/ruffle">Ruffle</a>.
+  Powered by <a href="https://github.com/ruffle-rs/ruffle">Ruffle</a>.<br>
+  No browser, no web view: Ruffle's Rust core is compiled for the Switch, games are drawn with OpenGL, and much of their ActionScript 3 runs as native ARM code.
 </p>
 
 <p align="center">
@@ -53,7 +54,7 @@ Without signature patches, **hold R while opening any game from the HOME Menu**,
 
 - A **HOME Menu icon** for any game, with its name and cover, that starts straight into it.
 - **Folders**: a game can be in several, and its file stays where it is.
-- **Saves** kept on the SD card, and **play time** for each game.
+- **Saves** kept on the SD card (a game's options can erase them), and **play time** for each game.
 - **1080p on a TV**: docked, games are drawn at the TV's resolution.
 - **Overclock AUTO** raises the CPU only while a game falls behind, and only if it helps.
 - **Gyroscope cursor**: aim like a Wii remote, or tilt the console like a tray with a marble on it.
@@ -85,19 +86,20 @@ Without signature patches, **hold R while opening any game from the HOME Menu**,
 
 ## Credits & licenses
 
-FlashNX is only a **Switch integration layer**. All credit for the Flash emulation goes to **Ruffle**.
+FlashNX is a **Switch port of Ruffle**: its own OpenGL renderer, a compiler from ActionScript 3 to ARM code, the launcher, and the changes to Ruffle listed in [patches/README.md](patches/README.md). The Flash engine itself is **Ruffle**'s work.
 
 - **[Ruffle](https://github.com/ruffle-rs/ruffle)** *(Apache-2.0 / MIT)*: the Flash engine, SWF parsing and the ActionScript virtual machines. FlashNX embeds `ruffle_core`, `ruffle_render`, `ruffle_video_software`, `naga-agal` and `swf`.
 - **[devkitPro](https://devkitpro.org/) / libnx** *(ISC)*: Switch toolchain and Horizon API.
 - **[switch-mesa](https://github.com/devkitPro/pacman-packages)** *(MIT)*: OpenGL/GLES via Nouveau, the graphics backend, with a modified copy of devkitPro's **libdrm_nouveau** *(MIT)* built in (`cpp/third_party/libdrm_nouveau`).
 - **[Game_Music_Emu](https://github.com/libgme/game-music-emu)** *(LGPL-2.1 or later, with emu2413 under MIT)*: the sound chip emulators some games play their music with, built in (`cpp/third_party/gme`).
+- **[SQLite](https://sqlite.org/)** *(public domain)*: answers Happy Wheels' level requests from the database in its Flashpoint copy, built in (`cpp/third_party/sqlite`).
 - **Networking**: [libcurl](https://curl.se/) · [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) · [zlib](https://zlib.net/) · [Mozilla](https://curl.se/docs/caextract.html) CA bundle.
-- **Rust crates**: [jpeg-decoder](https://github.com/image-rs/jpeg-decoder) (a fork patched for newlib, `third_party/jpeg-decoder-switchfork`) · `jpeg-encoder` · `png` · `image-webp` · `ttf-parser` · `ab_glyph_rasterizer` · `serde` · `serde_json` · `flate2` · `dlmalloc` · `url` · `encoding_rs` · `naga` · `whichlang`, plus Ruffle's own dependencies.
+- **Rust crates**: [jpeg-decoder](https://github.com/image-rs/jpeg-decoder) (a fork patched for newlib, `third_party/jpeg-decoder-switchfork`) · `jpeg-encoder` · `png` · `image-webp` · `ttf-parser` · `ab_glyph_rasterizer` · `serde` · `serde_json` · `flate2` · `dlmalloc` · `url` · `encoding_rs` · `naga` · `whichlang` · `getrandom` · `tracing` · `async-channel` · `indexmap`, plus Ruffle's own dependencies.
 - **[Lucide](https://lucide.dev/)** *(ISC, with icons from Feather under MIT)*: the interface icons, as a font subset built by `scripts/make_icon_font.py`; both notices are in `rust/src/backend/render/kit/icons-LICENSE.txt`.
 - **[Flashpoint Archive](https://flashpointarchive.org/)**: the Flash preservation project. FlashNX uses its public APIs so you can find cover art and download the games you choose. Preserved games remain the property of their original creators, and FlashNX only fetches what you explicitly request. The Flashpoint logo in the Import tab is the Flashpoint Archive's, under [CC BY 4.0](https://flashpointarchive.org/branding) (`assets/flashpoint.png`: its colorized version, cropped and resized).
 - **[Internet Archive](https://archive.org/)**: the archive.org items and Wayback Machine snapshots the Import tab can take a game from.
 
-**License**: the FlashNX integration code is under the **MIT** license (see [`LICENSE`](LICENSE)). Ruffle and the other dependencies keep their own.
+**License**: FlashNX's own code is under the **MIT** license (see [`LICENSE`](LICENSE)). Ruffle and the other dependencies keep their own.
 
 ---
 
