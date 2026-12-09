@@ -84,6 +84,35 @@ pub(crate) fn releases() -> &'static [Release] {
 
 static RELEASES: &[Release] = &[
     Release {
+        version: "2.1.3",
+        date: "",
+        notes: &[Note {
+            kind: Kind::Fixed,
+            titles: [
+                "Super Mario Bros. Crossover: castles load",
+                "Super Mario Bros. Crossover : les châteaux se chargent",
+                "Super Mario Bros. Crossover: los castillos cargan",
+                "Super Mario Bros. Crossover: замки загружаются",
+                "Super Mario Bros. Crossover: Burgen laden",
+                "Super Mario Bros. Crossover: i castelli si caricano",
+                "Super Mario Bros. Crossover: os castelos carregam",
+                "Super Mario Bros. Crossover：城堡关卡可以加载了",
+                "Super Mario Bros. Crossover: kaleler yükleniyor",
+            ],
+            texts: [
+                "Every castle level stopped half-built. A value the game reads while building a level now comes out as in Flash.",
+                "Chaque niveau château s'arrêtait à moitié construit. Une valeur que le jeu lit en construisant un niveau sort maintenant comme dans Flash.",
+                "Cada nivel de castillo se quedaba a medio construir. Un valor que el juego lee al construir un nivel sale ahora como en Flash.",
+                "Каждый уровень-замок останавливался недостроенным. Значение, которое игра читает при построении уровня, теперь получается как во Flash.",
+                "Jedes Burglevel blieb halb aufgebaut stehen. Ein Wert, den das Spiel beim Aufbau eines Levels liest, kommt jetzt wie in Flash heraus.",
+                "Ogni livello del castello si fermava a metà. Un valore che il gioco legge mentre costruisce un livello ora risulta come in Flash.",
+                "Cada fase de castelo parava construída pela metade. Um valor que o jogo lê ao montar uma fase agora sai como no Flash.",
+                "每个城堡关卡都会停在搭建一半的状态。游戏搭建关卡时读取的一个值现在与 Flash 中一致。",
+                "Her kale bölümü yarı kurulmuş halde duruyordu. Oyunun bir bölümü kurarken okuduğu bir değer artık Flash'taki gibi çıkıyor.",
+            ],
+        }],
+    },
+    Release {
         version: "2.1.2",
         date: "2026-12-02",
         notes: &[

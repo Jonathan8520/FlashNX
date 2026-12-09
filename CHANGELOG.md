@@ -2,6 +2,12 @@
 
 Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://github.com/ruffle-rs/ruffle).
 
+## Unreleased
+
+### Fixed
+
+- **Super Mario Bros. Crossover's castles load** (#159). Every castle level stopped half-built, with an error in the log. When it builds a castle, the game reads a value of a parent class before that class has started. Flash fills in a class's starting values only when that class's own constructor begins, so the value is still 0 and the game moves on; Ruffle filled them in as soon as the object was made, and the game went looking in a list that did not exist yet. FlashNX now does as Flash for a game's own classes.
+
 ## v2.1.2 (2026-12-02)
 
 FlashNX now works with a USB keyboard and mouse, lists every Flashpoint result, can erase a game's save, and draws 3D games faster and with their textures.

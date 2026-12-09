@@ -1318,6 +1318,36 @@ the same race (A/B in one session): render 18.1 -> 15.0 ms. Together with
 FlashNX writing a shape's draws to its buffers in one go (`render.rs`), 3D
 Mario Racing's render went from 19.5 to 8.2 ms.
 
+**`core/src/avm2/vtable.rs`, `avm2/object/class_object.rs`,
+`avm2/activation.rs`: a superclass's fields read as zero until its
+constructor is entered (FlashNX #159).**
+
+Flash Player does not write a class's slot defaults when the object is
+allocated: each class's constructor writes its own on entry, one class at a
+time as `constructsuper` climbs the chain (Tamarin bug 576265, comment 18:
+"base fields will still be zeros, due to interleaving"). Code a subclass
+constructor runs before `super()` therefore sees the superclass's fields at
+0, false or null. Ruffle allocates with every default written. Super Mario
+Bros. Crossover's `NPC()` (Toad and the princess, in every castle) calls
+`super(currentLabel)`, and the getter walks `LAB_VEC` down from
+`_currentFrame`, declared `= 1`: at 0 the walk never starts, at 1 it reads
+`LAB_VEC[1]` before the vector is made, Error #1009, and the castle stays
+half-built.
+
+Allocation is unchanged; only the window Flash shows is emulated.
+`VTable::new_with_interface_properties` lists, for a game's class (not
+playerglobal), its own slots typed int, uint, Number, Boolean or String whose
+default is not that zero (`FlashnxDeferredDefaults::own`), and the same
+slots of its superclasses (`ancestors_zero`). `ClassObject::call_init`, where
+a construction starts, writes the superclasses' zeros; `super_init` (the
+`constructsuper` op, JIT included) goes through `flashnx_call_super_init`,
+which writes that class's declared values before running its constructor.
+Slots typed `*`, `Object` or another class are left alone (Flash stores those
+as atoms or pointers; what their zero reads as was not checked). Test
+`avm2/slot_defaults_before_super` (compiled with FFDec from the
+`property_priority` SWF), output written from the rule above, not from Flash
+Player. Validated on the console: castles load.
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX

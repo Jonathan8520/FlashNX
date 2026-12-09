@@ -1574,7 +1574,7 @@ index 563ffbb03..037b6c0c9 100644
          context: &mut UpdateContext<'gc>,
          object: Object<'gc>,
 diff --git a/core/src/avm2/activation.rs b/core/src/avm2/activation.rs
-index ed1ff3034..3cf3cb727 100644
+index ed1ff3034..bcc56eab6 100644
 --- a/core/src/avm2/activation.rs
 +++ b/core/src/avm2/activation.rs
 @@ -57,7 +57,8 @@ pub struct Activation<'a, 'gc: 'a> {
@@ -1818,6 +1818,15 @@ index ed1ff3034..3cf3cb727 100644
          caller_dxns: Option<AvmString<'gc>>,
      ) -> Self {
          Self {
+@@ -467,7 +636,7 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+             .bound_superclass_object
+             .expect("Superclass object is required to run super_init");
+ 
+-        bound_superclass_object.call_init(receiver, args, self)
++        bound_superclass_object.flashnx_call_super_init(receiver, args, self)
+     }
+ 
+     /// Retrieve a local register.
 @@ -519,6 +688,16 @@ impl<'a, 'gc> Activation<'a, 'gc> {
      /// Returns the movie of the original AS3 caller. This will be `None`
      /// if this activation was constructed with `from_nothing`
@@ -9055,6 +9064,44 @@ index df4144828..1ac58971c 100644
  }
  
  impl<'gc> TObject<'gc> for ByteArrayObject<'gc> {
+diff --git a/core/src/avm2/object/class_object.rs b/core/src/avm2/object/class_object.rs
+index 5b16234bc..b6329bb79 100644
+--- a/core/src/avm2/object/class_object.rs
++++ b/core/src/avm2/object/class_object.rs
+@@ -361,6 +361,33 @@ impl<'gc> ClassObject<'gc> {
+         receiver: Value<'gc>,
+         arguments: FunctionArgs<'_, 'gc>,
+         activation: &mut Activation<'_, 'gc>,
++    ) -> Result<Value<'gc>, Error<'gc>> {
++        // FlashNX: a construction starts here; until their own constructors
++        // are entered, the superclasses' fields read as zero, as in Flash
++        // (`FlashnxDeferredDefaults` in vtable.rs).
++        self.instance_vtable()
++            .flashnx_zero_ancestor_defaults(receiver, activation.gc());
++        self.call_init_inner(receiver, arguments, activation)
++    }
++
++    /// FlashNX: `call_init` reached through `constructsuper`: this class's
++    /// constructor is entered, its own fields get their declared values.
++    pub fn flashnx_call_super_init(
++        self,
++        receiver: Value<'gc>,
++        arguments: FunctionArgs<'_, 'gc>,
++        activation: &mut Activation<'_, 'gc>,
++    ) -> Result<Value<'gc>, Error<'gc>> {
++        self.instance_vtable()
++            .flashnx_write_own_defaults(receiver, activation.gc());
++        self.call_init_inner(receiver, arguments, activation)
++    }
++
++    fn call_init_inner(
++        self,
++        receiver: Value<'gc>,
++        arguments: FunctionArgs<'_, 'gc>,
++        activation: &mut Activation<'_, 'gc>,
+     ) -> Result<Value<'gc>, Error<'gc>> {
+         let scope = self.0.instance_scope.get();
+         let method = self.init_method();
 diff --git a/core/src/avm2/object/event_object.rs b/core/src/avm2/object/event_object.rs
 index 0e6f47c5c..88661652d 100644
 --- a/core/src/avm2/object/event_object.rs
@@ -9886,9 +9933,18 @@ index 008863dec..561bffbe9 100644
  }
 +
 diff --git a/core/src/avm2/vtable.rs b/core/src/avm2/vtable.rs
-index 8bbda9662..11f66a221 100644
+index 8bbda9662..872efbcbe 100644
 --- a/core/src/avm2/vtable.rs
 +++ b/core/src/avm2/vtable.rs
+@@ -2,7 +2,7 @@ use crate::avm2::activation::Activation;
+ use crate::avm2::error::{Error, make_error_1107};
+ use crate::avm2::metadata::Metadata;
+ use crate::avm2::method::Method;
+-use crate::avm2::object::{ClassObject, FunctionObject};
++use crate::avm2::object::{ClassObject, FunctionObject, TObject};
+ use crate::avm2::property::{Property, PropertyClass};
+ use crate::avm2::property_map::PropertyMap;
+ use crate::avm2::scope::ScopeChain;
 @@ -20,14 +20,21 @@ use std::collections::HashMap;
  #[collect(no_drop)]
  pub struct VTable<'gc>(Gc<'gc, VTableData<'gc>>);
@@ -9913,7 +9969,44 @@ index 8bbda9662..11f66a221 100644
  
      /// Use hashmaps for the metadata tables because metadata will rarely be present on traits
      slot_metadata_table: HashMap<usize, Box<[Metadata<'gc>]>>,
-@@ -70,9 +77,55 @@ impl<'gc> ClassBoundMethod<'gc> {
+@@ -39,6 +46,36 @@ struct VTableData<'gc> {
+ 
+     /// method_table is indexed by `disp_id`
+     method_table: Box<[ClassBoundMethod<'gc>]>,
++
++    /// FlashNX: see `FlashnxDeferredDefaults`.
++    flashnx_deferred: FlashnxDeferredDefaults<'gc>,
++}
++
++/// FlashNX: Flash Player does not write a class's slot defaults when the
++/// object is allocated, but when that class's own constructor is entered,
++/// one class at a time as `constructsuper` climbs the chain (Tamarin bug
++/// 576265, comment 18: "base fields will still be zeros, due to
++/// interleaving"). So a subclass constructor that reads a superclass field
++/// before calling `super()` sees 0 / false / null there, not the declared
++/// value. Super Mario Bros. Crossover relies on it: `NPC()` calls
++/// `super(currentLabel)`, whose getter walks `LAB_VEC` from `_currentFrame`
++/// (declared `= 1`); with 0 the walk never starts, with 1 it reads
++/// `LAB_VEC[1]` on a vector that does not exist yet (Error #1009, every
++/// castle level).
++///
++/// Ruffle allocates objects with every default already written, and that
++/// stays: only the window Flash shows is emulated, from the start of a
++/// construction until each superclass's constructor is entered. Limited to
++/// the game's own classes (not playerglobal) and to typed slots whose
++/// default is not already that zero (int, uint, Number, Boolean, String).
++#[derive(Collect, Default)]
++#[collect(no_drop)]
++struct FlashnxDeferredDefaults<'gc> {
++    /// This class's own slots: (slot id, declared default, raw zero).
++    own: Box<[(usize, Value<'gc>, Value<'gc>)]>,
++
++    /// The superclasses' slots of that kind: (slot id, raw zero).
++    ancestors_zero: Box<[(usize, Value<'gc>)]>,
+ }
+ 
+ impl PartialEq for VTable<'_> {
+@@ -70,9 +107,58 @@ impl<'gc> ClassBoundMethod<'gc> {
      }
  }
  
@@ -9927,6 +10020,7 @@ index 8bbda9662..11f66a221 100644
 +    disp_metadata_table: HashMap<usize, Box<[Metadata<'gc>]>>,
 +    slot_table: Box<[SlotInfo<'gc>]>,
 +    method_table: Box<[ClassBoundMethod<'gc>]>,
++    flashnx_deferred: FlashnxDeferredDefaults<'gc>,
 +}
 +
 +impl<'gc> VTableBuild<'gc> {
@@ -9948,6 +10042,7 @@ index 8bbda9662..11f66a221 100644
 +            disp_metadata_table: self.disp_metadata_table,
 +            slot_table: self.slot_table,
 +            method_table: self.method_table,
++            flashnx_deferred: self.flashnx_deferred,
 +        }
 +    }
 +}
@@ -9965,12 +10060,13 @@ index 8bbda9662..11f66a221 100644
 +                disp_metadata_table: HashMap::new(),
 +                slot_table: Box::new([]),
 +                method_table: Box::new([]),
++                flashnx_deferred: FlashnxDeferredDefaults::default(),
 +            },
 +        ))
      }
  
      /// Builds a new vtable by calculating the flattened list of instance traits
-@@ -90,7 +143,7 @@ impl<'gc> VTable<'gc> {
+@@ -90,7 +176,7 @@ impl<'gc> VTable<'gc> {
              scope,
              superclass_vtable,
          )?;
@@ -9979,9 +10075,11 @@ index 8bbda9662..11f66a221 100644
      }
  
      /// Like `VTable::new`, but also copies properties from the defining class' interfaces.
-@@ -109,11 +162,14 @@ impl<'gc> VTable<'gc> {
+@@ -108,12 +194,16 @@ impl<'gc> VTable<'gc> {
+             superclass_vtable,
          )?;
          Self::copy_interface_properties(&mut this, defining_class_def, context);
++        Self::flashnx_defer_defaults(&mut this, defining_class_def, superclass_vtable, context);
  
 -        Ok(VTable(Gc::new(context.gc(), this)))
 +        Ok(VTable(Gc::new(
@@ -9996,7 +10094,7 @@ index 8bbda9662..11f66a221 100644
      }
  
      pub fn get_metadata_for_slot(self, slot_id: usize) -> Option<&'gc [Metadata<'gc>]> {
-@@ -228,7 +284,7 @@ impl<'gc> VTable<'gc> {
+@@ -228,7 +318,7 @@ impl<'gc> VTable<'gc> {
          super_class_obj: Option<ClassObject<'gc>>,
          scope: Option<ScopeChain<'gc>>,
          superclass_vtable: Option<Self>,
@@ -10005,7 +10103,7 @@ index 8bbda9662..11f66a221 100644
          // Let's talk about slot_ids and disp_ids.
          // Specification is one thing, but reality is another.
  
-@@ -532,7 +588,7 @@ impl<'gc> VTable<'gc> {
+@@ -532,7 +622,7 @@ impl<'gc> VTable<'gc> {
              }
          }
  
@@ -10014,15 +10112,153 @@ index 8bbda9662..11f66a221 100644
              scope,
              protected_namespace: defining_class_def.protected_namespace(),
              resolved_traits,
-@@ -544,7 +600,7 @@ impl<'gc> VTable<'gc> {
+@@ -540,11 +630,90 @@ impl<'gc> VTable<'gc> {
+             disp_metadata_table,
+             slot_table: slot_table.into_boxed_slice(),
+             method_table: method_table.into_boxed_slice(),
++            flashnx_deferred: FlashnxDeferredDefaults::default(),
+         })
      }
  
++    /// FlashNX: fill `FlashnxDeferredDefaults` for an instance vtable.
++    fn flashnx_defer_defaults(
++        this: &mut VTableBuild<'gc>,
++        class: Class<'gc>,
++        superclass_vtable: Option<Self>,
++        context: &UpdateContext<'gc>,
++    ) {
++        let Some(superclass_vtable) = superclass_vtable else {
++            return;
++        };
++        let inherited = &superclass_vtable.0.flashnx_deferred;
++        let ancestors_zero: Box<[(usize, Value<'gc>)]> = inherited
++            .ancestors_zero
++            .iter()
++            .copied()
++            .chain(inherited.own.iter().map(|&(id, _, zero)| (id, zero)))
++            .collect();
++
++        let game_class = class.c_class().is_some()
++            && class
++                .translation_unit()
++                .is_some_and(|unit| !unit.domain().is_playerglobals_domain(context.avm2));
++        let own: Box<[(usize, Value<'gc>, Value<'gc>)]> = if game_class {
++            let first_own = superclass_vtable.slot_count();
++            this.slot_table
++                .iter()
++                .enumerate()
++                .skip(first_own)
++                .filter_map(|(id, slot)| {
++                    let zero = flashnx_raw_zero(slot.property_class.get())?;
++                    (!flashnx_is_raw_zero(slot.default_value))
++                        .then_some((id, slot.default_value, zero))
++                })
++                .collect()
++        } else {
++            Box::new([])
++        };
++
++        this.flashnx_deferred = FlashnxDeferredDefaults {
++            own,
++            ancestors_zero,
++        };
++    }
++
++    /// FlashNX: a construction of this class starts: the superclasses'
++    /// deferred slots go back to zero (see `FlashnxDeferredDefaults`).
++    pub fn flashnx_zero_ancestor_defaults(self, receiver: Value<'gc>, mc: &Mutation<'gc>) {
++        let zeros = &Gc::as_ref(self.0).flashnx_deferred.ancestors_zero;
++        if zeros.is_empty() {
++            return;
++        }
++        if let Some(object) = receiver.as_object() {
++            let count = object.vtable().slot_count();
++            for &(id, zero) in zeros.iter() {
++                if id < count {
++                    object.set_slot_no_coerce(id, zero, mc);
++                }
++            }
++        }
++    }
++
++    /// FlashNX: this class's constructor is entered through `constructsuper`:
++    /// its own deferred slots get their declared values.
++    pub fn flashnx_write_own_defaults(self, receiver: Value<'gc>, mc: &Mutation<'gc>) {
++        let own = &Gc::as_ref(self.0).flashnx_deferred.own;
++        if own.is_empty() {
++            return;
++        }
++        if let Some(object) = receiver.as_object() {
++            let count = object.vtable().slot_count();
++            for &(id, value, _) in own.iter() {
++                if id < count {
++                    object.set_slot_no_coerce(id, value, mc);
++                }
++            }
++        }
++    }
++
      fn copy_interface_properties(
 -        this: &mut VTableData<'gc>,
 +        this: &mut VTableBuild<'gc>,
          class: Class<'gc>,
          context: &UpdateContext<'gc>,
      ) {
+@@ -628,6 +797,54 @@ impl VTableInitError {
+     }
+ }
+ 
++/// FlashNX: what Flash Player's zeroed memory reads as in a slot of this
++/// type, for the types whose slots it stores unboxed. `None` for `*`,
++/// `Object` and the other classes (atoms and objects: left alone).
++fn flashnx_raw_zero<'gc>(class: PropertyClass<'gc>) -> Option<Value<'gc>> {
++    match class {
++        PropertyClass::Any => None,
++        PropertyClass::Class(class) => {
++            if class.is_builtin_int() || class.is_builtin_uint() {
++                Some(Value::Integer(0))
++            } else if class.is_builtin_number() {
++                Some(Value::Number(0.0))
++            } else if class.is_builtin_boolean() {
++                Some(Value::Bool(false))
++            } else if class.is_builtin_string() {
++                Some(Value::Null)
++            } else {
++                None
++            }
++        }
++        PropertyClass::Name(name, _) => {
++            if !name.contains_public_namespace() {
++                return None;
++            }
++            let local = name.local_name()?;
++            if &local == b"int" || &local == b"uint" {
++                Some(Value::Integer(0))
++            } else if &local == b"Number" {
++                Some(Value::Number(0.0))
++            } else if &local == b"Boolean" {
++                Some(Value::Bool(false))
++            } else if &local == b"String" {
++                Some(Value::Null)
++            } else {
++                None
++            }
++        }
++    }
++}
++
++/// FlashNX: whether a default is already what zeroed memory reads as.
++fn flashnx_is_raw_zero(value: Value<'_>) -> bool {
++    match value {
++        Value::Integer(0) | Value::Bool(false) | Value::Null => true,
++        Value::Number(n) => n.to_bits() == 0,
++        _ => false,
++    }
++}
++
+ fn trait_to_default_value<'gc>(trait_data: &Trait<'gc>) -> Value<'gc> {
+     match trait_data.kind() {
+         TraitKind::Slot { default_value, .. } => *default_value,
 diff --git a/core/src/backend/audio.rs b/core/src/backend/audio.rs
 index 6bed987b7..935d6522c 100644
 --- a/core/src/backend/audio.rs
@@ -18919,6 +19155,106 @@ new file mode 100644
 index 000000000..dbee897f5
 --- /dev/null
 +++ b/tests/tests/swfs/avm2/property_priority_three_level/test.toml
+@@ -0,0 +1 @@
++num_frames = 1
+diff --git a/tests/tests/swfs/avm2/slot_defaults_before_super/Base.as b/tests/tests/swfs/avm2/slot_defaults_before_super/Base.as
+new file mode 100644
+index 000000000..a3f8107ff
+--- /dev/null
++++ b/tests/tests/swfs/avm2/slot_defaults_before_super/Base.as
+@@ -0,0 +1,31 @@
++package {
++    public class Base {
++        private var labels:Vector.<String> = new Vector.<String>();
++        private var frame:int = 1;
++        public var ratio:Number = 2.5;
++        public var plainNumber:Number;
++        public var flag:Boolean = true;
++        public var title:String = "base";
++        public var count:uint = 7;
++
++        public function Base(seen:String) {
++            trace("Base(" + seen + "): " + describe());
++        }
++
++        public function get label():String {
++            var i:int = frame;
++            while (i > 0) {
++                var l:String = labels[i];
++                if (l != null) {
++                    return l;
++                }
++                i--;
++            }
++            return "none";
++        }
++
++        public function describe():String {
++            return "frame=" + frame + " ratio=" + ratio + " plainNumber=" + plainNumber + " flag=" + flag + " title=" + title + " count=" + count;
++        }
++    }
++}
+diff --git a/tests/tests/swfs/avm2/slot_defaults_before_super/Child.as b/tests/tests/swfs/avm2/slot_defaults_before_super/Child.as
+new file mode 100644
+index 000000000..c9a915713
+--- /dev/null
++++ b/tests/tests/swfs/avm2/slot_defaults_before_super/Child.as
+@@ -0,0 +1,12 @@
++package {
++    public class Child extends Base {
++        public var own:int = 5;
++        public var ownTitle:String = "child";
++
++        public function Child() {
++            trace("Child before super: own=" + own + " ownTitle=" + ownTitle + " " + describe());
++            super(label);
++            trace("Child after super: own=" + own + " ownTitle=" + ownTitle + " " + describe());
++        }
++    }
++}
+diff --git a/tests/tests/swfs/avm2/slot_defaults_before_super/Test.as b/tests/tests/swfs/avm2/slot_defaults_before_super/Test.as
+new file mode 100644
+index 000000000..2261e3a05
+--- /dev/null
++++ b/tests/tests/swfs/avm2/slot_defaults_before_super/Test.as
+@@ -0,0 +1,15 @@
++package {
++    import flash.display.Sprite;
++
++    // Flash Player writes a class's field defaults when that class's own
++    // constructor is entered, as constructsuper climbs the chain: code that
++    // a subclass constructor runs before super() sees the superclass fields
++    // zeroed (0, false, null), while its own fields already hold theirs.
++    public class Test extends Sprite {
++        public function Test() {
++            new Child();
++            trace("second object:");
++            new Child();
++        }
++    }
++}
+diff --git a/tests/tests/swfs/avm2/slot_defaults_before_super/output.txt b/tests/tests/swfs/avm2/slot_defaults_before_super/output.txt
+new file mode 100644
+index 000000000..9ff68051c
+--- /dev/null
++++ b/tests/tests/swfs/avm2/slot_defaults_before_super/output.txt
+@@ -0,0 +1,7 @@
++Child before super: own=5 ownTitle=child frame=0 ratio=0 plainNumber=0 flag=false title=null count=0
++Base(none): frame=1 ratio=2.5 plainNumber=NaN flag=true title=base count=7
++Child after super: own=5 ownTitle=child frame=1 ratio=2.5 plainNumber=NaN flag=true title=base count=7
++second object:
++Child before super: own=5 ownTitle=child frame=0 ratio=0 plainNumber=0 flag=false title=null count=0
++Base(none): frame=1 ratio=2.5 plainNumber=NaN flag=true title=base count=7
++Child after super: own=5 ownTitle=child frame=1 ratio=2.5 plainNumber=NaN flag=true title=base count=7
+diff --git a/tests/tests/swfs/avm2/slot_defaults_before_super/test.swf b/tests/tests/swfs/avm2/slot_defaults_before_super/test.swf
+new file mode 100644
+index 000000000..d5c9ae2d6
+Binary files /dev/null and b/tests/tests/swfs/avm2/slot_defaults_before_super/test.swf differ
+diff --git a/tests/tests/swfs/avm2/slot_defaults_before_super/test.toml b/tests/tests/swfs/avm2/slot_defaults_before_super/test.toml
+new file mode 100644
+index 000000000..dbee897f5
+--- /dev/null
++++ b/tests/tests/swfs/avm2/slot_defaults_before_super/test.toml
 @@ -0,0 +1 @@
 +num_frames = 1
 diff --git a/tests/tests/swfs/avm2/sound_sample_data/Test.as b/tests/tests/swfs/avm2/sound_sample_data/Test.as
