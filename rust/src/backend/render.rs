@@ -4832,10 +4832,18 @@ fn scanline_count() -> f32 {
 // straight onto the viewport, so bending the picture (the barrel distortion that
 // makes a "CRT" look convincing) would leave what you see and what you click in
 // different places. Every effect below only reweights the pixel it is given.
-//   mode 1 SCANLINES — darken every other physical scanline.
-//   mode 2 CRT       — scanlines, plus an RGB stripe mask and a soft vignette.
+//   mode 1 SCANLINES: dark gaps between the game's rows.
+//   mode 2 CRT: deeper scanlines, plus an RGB stripe mask and a soft vignette.
 // `u_res` is the destination size in pixels, so lines and stripes land on real
 // screen pixels rather than on stage coordinates.
+//
+// Neither may dim the picture (issue #160): the lines take light from the gaps
+// and give it back to the beams, so a period averages the pixel it is given,
+// and the mask averages 1. Bright pixels get shallower lines and a weaker mask,
+// as RetroArch's crt-easymode (SCANLINE_BRIGHT) and zfast_crt (HILUMSCAN,
+// MASK_FADE) do: a CRT beam widens with intensity, and a white kept at full
+// strength in the beam row is not clipped away. Before, the filters only
+// multiplied: Scanlines took 22% of the light, CRT 36%.
 const SCREEN_FILTER_FRAG: &[u8] = b"#version 330 core\n\
 in vec2 v_uv;\n\
 out vec4 frag_color;\n\
@@ -4848,24 +4856,29 @@ void main() {\n\
     // One smooth period per scanline. A hard every-other-row test aliases into\n\
     // moire as soon as the pitch is not an exact pixel multiple; a cosine keeps\n\
     // its shape at any pitch, which matters because the pitch follows the game.\n\
-    float s = 0.5 + 0.5 * cos(6.2831853 * v_uv.y * u_scan);\n\
-    if (u_mode == 1) {\n\
-        c *= mix(0.55, 1.0, s);\n\
-    } else {\n\
-        c *= mix(0.42, 1.0, s);\n\
+    // Its phase sits on pixel rows: at the usual 2 px pitch (360 lines on 720\n\
+    // rows) the beam is one row and the gap the next. Phased on v_uv, every\n\
+    // pixel centre fell on a zero of the cosine and the lines vanished.\n\
+    float s = 0.5 + 0.5 * cos(6.2831853 * (gl_FragCoord.y - 0.5) * u_scan / u_res.y);\n\
+    float luma = dot(c, vec3(0.299, 0.587, 0.114));\n\
+    float bright = 0.5 * (max(c.r, max(c.g, c.b)) + luma);\n\
+    float depth = u_mode == 1 ? mix(0.55, 0.15, bright) : mix(0.65, 0.20, bright);\n\
+    c *= (1.0 - depth * (1.0 - s)) / (1.0 - 0.5 * depth);\n\
+    if (u_mode != 1) {\n\
         // Aperture grille on 2px stripes (6px per RGB triplet). At 1px per\n\
         // channel the mask was below what the panel resolves and only\n\
         // desaturated the picture.\n\
+        float k = mix(0.12, 0.05, bright);\n\
         int col = int(mod(floor(v_uv.x * u_res.x * 0.5), 3.0));\n\
-        vec3 mask = vec3(0.88);\n\
-        if (col == 0) { mask.r = 1.16; }\n\
-        else if (col == 1) { mask.g = 1.16; }\n\
-        else { mask.b = 1.16; }\n\
+        vec3 mask = vec3(1.0 - k);\n\
+        if (col == 0) { mask.r = 1.0 + 2.0 * k; }\n\
+        else if (col == 1) { mask.g = 1.0 + 2.0 * k; }\n\
+        else { mask.b = 1.0 + 2.0 * k; }\n\
         c *= mask;\n\
         vec2 d = v_uv - vec2(0.5);\n\
-        c *= 1.0 - 0.5 * dot(d, d);\n\
+        c *= 1.0 - 0.25 * dot(d, d);\n\
     }\n\
-    frag_color = vec4(c, 1.0);\n\
+    frag_color = vec4(clamp(c, 0.0, 1.0), 1.0);\n\
 }\n\0";
 
 // Faithful port of `color_matrix.wgsl`. 20-float ColorMatrix as a 4×4 mat plus

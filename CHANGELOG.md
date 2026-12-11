@@ -7,6 +7,7 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 ### Fixed
 
 - **Super Mario Bros. Crossover's castles load** (#159). Every castle level stopped half-built, with an error in the log. When it builds a castle, the game reads a value of a parent class before that class has started. Flash fills in a class's starting values only when that class's own constructor begins, so the value is still 0 and the game moves on; Ruffle filled them in as soon as the object was made, and the game went looking in a list that did not exist yet. FlashNX now does as Flash for a game's own classes.
+- **The Scanlines and CRT screen filters no longer darken the picture** (#160). Scanlines took 22% of the light and CRT 36%, and in most games the lines themselves never showed: in a game 360 pixels tall or more, 360 lines fell on the 720 rows of the screen so that every row sat halfway between two of them, and the filter only dimmed. The lines now sit on the screen's rows; bright pixels get finer lines and a lighter colour mask, as on a CRT; and the light the dark lines take, the bright lines give back. In Sports Heads: Football, the picture measures 110 without a filter, 110 with Scanlines and 107 with CRT (85 and 71 before).
 
 ## v2.1.2 (2026-12-02)
 
