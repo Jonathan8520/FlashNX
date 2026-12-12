@@ -249,6 +249,7 @@ extern "C" uint64_t ruffle_frame_interval_us(void);
 // What is on stage, two levels deep, one line each. Fired once a few seconds
 // into a game (#100), so a black-screen report carries the answer.
 extern "C" void ruffle_dump_stage_children(void);
+extern "C" void ruffle_cadence_after_swap(void);
 extern "C" void ruffle_dump_root_vars(void);
 extern "C" void ruffle_alloc_force_off(void);
 extern "C" bool ruffle_dlmalloc_force_off(void);
@@ -3278,6 +3279,8 @@ static void worker_entry(void* arg) {
         const uint64_t swap_t0 = ruffle_tick_now();
         gl_context_swap();
         g_prev_swap_ticks = ruffle_tick_now() - swap_t0;
+        // How long each new movie frame stays on screen (`cadence:` line).
+        ruffle_cadence_after_swap();
 
         if (back_to_library) break;
     }

@@ -88,6 +88,31 @@ static RELEASES: &[Release] = &[
         date: "",
         notes: &[
             Note {
+                kind: Kind::Changed,
+                titles: [
+                    "Steadier motion on screen",
+                    "Mouvement plus régulier à l'écran",
+                    "Movimiento más regular en pantalla",
+                    "Более ровное движение на экране",
+                    "Gleichmäßigere Bewegung auf dem Bildschirm",
+                    "Movimento più regolare sullo schermo",
+                    "Movimento mais regular na tela",
+                    "画面运动更平稳",
+                    "Ekranda daha düzgün hareket",
+                ],
+                texts: [
+                    "Each image of a game now stays on screen for the same number of refreshes, instead of one, then three. Super Mario Bros. Crossover's Super Mario World mode judders less.",
+                    "Chaque image d'un jeu reste maintenant affichée le même nombre de rafraîchissements, au lieu d'une fois un, une fois trois. Le mode Super Mario World de Super Mario Bros. Crossover saccade moins.",
+                    "Cada imagen de un juego se queda ahora en pantalla el mismo número de refrescos, en lugar de uno y luego tres. El modo Super Mario World de Super Mario Bros. Crossover da menos tirones.",
+                    "Каждый кадр игры теперь держится на экране одинаковое число обновлений, а не то одно, то три. Режим Super Mario World в Super Mario Bros. Crossover дёргается меньше.",
+                    "Jedes Spielbild bleibt jetzt gleich viele Bildwiederholungen sichtbar statt mal eine, mal drei. Der Super-Mario-World-Modus von Super Mario Bros. Crossover ruckelt weniger.",
+                    "Ogni immagine di un gioco resta ora sullo schermo per lo stesso numero di aggiornamenti, invece di uno e poi tre. La modalità Super Mario World di Super Mario Bros. Crossover scatta meno.",
+                    "Cada imagem de um jogo agora fica na tela pelo mesmo número de atualizações, em vez de uma e depois três. O modo Super Mario World de Super Mario Bros. Crossover engasga menos.",
+                    "游戏的每一帧现在在屏幕上停留相同次数的刷新，而不是时而一次、时而三次。Super Mario Bros. Crossover 的 Super Mario World 模式卡顿更少。",
+                    "Bir oyunun her görüntüsü artık ekranda bazen bir, bazen üç yenileme yerine hep aynı sayıda yenileme boyunca kalıyor. Super Mario Bros. Crossover'ın Super Mario World modu daha az takılıyor.",
+                ],
+            },
+            Note {
                 kind: Kind::Faster,
                 titles: [
                     "Long loads go faster on Auto",

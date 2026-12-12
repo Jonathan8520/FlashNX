@@ -2263,6 +2263,13 @@ pub extern "C" fn ruffle_init() -> c_int {
     // `sdmc:/switch/FlashNX/loadunload.off`: an AVM1 loadMovie empties its
     // target clip only when FlashNX polls the load after the tick, as before
     // #162 (a timer of the same tick then still sees the previous movie).
+    // `sdmc:/switch/FlashNX/vsyncsnap.off`: the movie gets the measured time
+    // between host frames, jitter included (`snap_to_vsync`).
+    let vsync_snap = !backend::render::marker_present("vsyncsnap.off");
+    VSYNC_SNAP.store(vsync_snap, core::sync::atomic::Ordering::Relaxed);
+    if !vsync_snap {
+        log(b"cadence: vsyncsnap.off present -> raw frame times\n\0");
+    }
     // `sdmc:/switch/FlashNX/burst.off`: on AUTO, a long frame stays at the
     // stock clock, as before (`clock_auto::burst_begin`).
     let burst = !backend::render::marker_present("burst.off");
@@ -2879,8 +2886,106 @@ pub extern "C" fn ruffle_render_frame() {
 
 #[no_mangle]
 pub extern "C" fn ruffle_render_frame_dt(dt_us: u64) {
-    let dt = FloatDuration::from_secs(dt_us as f64 / 1_000_000.0);
-    render_frame_with_dt(dt);
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut dt_ms = dt_us as f64 / 1000.0;
+    if VSYNC_SNAP.load(Relaxed) && AB_REGIME.load(Relaxed) == 1 {
+        dt_ms = snap_to_vsync(dt_ms);
+    }
+    render_frame_with_dt(FloatDuration::from_millis(dt_ms));
+}
+
+/// `dt` handed to the movie as whole display refreshes (`snap_to_vsync`). On
+/// unless FlashNX finds `vsyncsnap.off`; in the profiling build, every other
+/// 240-frame window (`ruffle_ab_regime`).
+static VSYNC_SNAP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+/// A host frame lasts a whole number of display refreshes, give or take the
+/// clock's jitter. Handed to the frame accumulator as it is, that jitter
+/// decides, frame after frame, whether a 30 fps movie's frame is due on this
+/// refresh or the next: Super Mario Bros. Crossover showed frames for 1
+/// refresh then 3 instead of 2 and 2, a judder the FPS counter cannot see
+/// (it counts frames, not when they reach the screen). Ruffle's own players
+/// have it too (ruffle#22758: The Binding of Isaac, smooth only under an
+/// external frame limiter). Within 1.5 ms of a whole number of refreshes, the
+/// movie gets exactly that many; anything else (a real stall) goes through.
+fn snap_to_vsync(dt_ms: f64) -> f64 {
+    const VSYNC_MS: f64 = 1000.0 / 60.0;
+    const TOLERANCE_MS: f64 = 1.5;
+    let k = (dt_ms / VSYNC_MS).round();
+    if (1.0..=6.0).contains(&k) && (dt_ms - k * VSYNC_MS).abs() < TOLERANCE_MS {
+        k * VSYNC_MS
+    } else {
+        dt_ms
+    }
+}
+
+/// How long each new movie frame stayed on screen, in display refreshes,
+/// counted after every swap that showed one (main.cpp). A 30 fps movie should
+/// show every frame for 2 refreshes; 1 and 3 mixed is judder, and frames run
+/// two in one host frame (caught up) were never shown at all. Logged every
+/// 600 frames, split by the profiling build's A/B windows.
+struct Cadence {
+    last_tick: u64,
+    hist: [[u32; 6]; 2],
+    caught: [u32; 2],
+    frames: u32,
+}
+
+static CADENCE: std::sync::Mutex<Cadence> =
+    std::sync::Mutex::new(Cadence { last_tick: 0, hist: [[0; 6]; 2], caught: [0; 2], frames: 0 });
+
+#[no_mangle]
+pub extern "C" fn ruffle_cadence_after_swap() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let frames = ruffle_core::flashnx_gc_probe().0;
+    if frames == 0 {
+        return;
+    }
+    let now = unsafe { ruffle_tick_now() };
+    let freq = unsafe { ruffle_tick_freq() }.max(1);
+    let Ok(mut c) = CADENCE.lock() else { return };
+    let w = AB_REGIME.load(Relaxed).min(1) as usize;
+    let last = c.last_tick;
+    c.last_tick = now;
+    if last != 0 {
+        let ms = now.saturating_sub(last) as f64 * 1000.0 / freq as f64;
+        // Longer is a pause or a load, not a frame on screen.
+        if ms < 200.0 {
+            let k = ((ms / (1000.0 / 60.0)).round() as usize).clamp(1, 5);
+            c.hist[w][k] += 1;
+        }
+    }
+    if frames > 1 {
+        c.caught[w] += frames - 1;
+    }
+    c.frames += frames;
+    if c.frames >= 600 {
+        let line = |w: usize, c: &Cadence| {
+            std::format!(
+                "1r={} 2r={} 3r={} 4r={} 5+r={} caught up {}",
+                c.hist[w][1], c.hist[w][2], c.hist[w][3], c.hist[w][4], c.hist[w][5], c.caught[w]
+            )
+        };
+        let snap = VSYNC_SNAP.load(Relaxed);
+        if c.hist[0].iter().sum::<u32>() + c.caught[0] > 0 {
+            log_str(&std::format!(
+                "cadence: last {} frames shown for N refreshes | snapped: {} | raw dt: {}\n",
+                c.frames,
+                line(1, &c),
+                line(0, &c)
+            ));
+        } else {
+            log_str(&std::format!(
+                "cadence: last {} frames shown for N refreshes ({}): {}\n",
+                c.frames,
+                if snap { "snapped" } else { "raw dt" },
+                line(1, &c)
+            ));
+        }
+        c.hist = [[0; 6]; 2];
+        c.caught = [0; 2];
+        c.frames = 0;
+    }
 }
 
 /// How long one SWF frame lasts, in microseconds, clamped to a sane band.
@@ -2984,8 +3089,13 @@ pub extern "C" fn ruffle_ab_regime(regime: i32) {
     // decoded without their Vec (`set_avm1_fast_push`, -10 % on an AS2 game),
     // the AVM2 JIT (`set_jit`, -17.5 ms a frame on Fireboy 2), direct calls
     // between compiled methods (`set_jit_direct_calls`, -3.3 ms), the cheaper
-    // call path (`set_fast_calls`, -2.8 ms).
-    backend::render::set_batch_upload(regime != 0);
+    // call path (`set_fast_calls`, -2.8 ms), the shape draws written in one
+    // region (`set_batch_upload`, kept on).
+    //
+    // 2026-12-12: the movie's dt snapped to whole display refreshes in window
+    // 1 (`snap_to_vsync`, read straight from `AB_REGIME`), raw in window 0;
+    // the `cadence:` line shows both.
+    backend::render::set_batch_upload(true);
     // Only this build calls here: keep the JIT's op address map, written to
     // the card when the game ends (`ruffle_shutdown`), so the profile can
     // name the ops behind its samples in compiled code.

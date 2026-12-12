@@ -6,6 +6,7 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 
 ### Changed
 
+- **Games move more evenly on screen.** FlashNX handed each game the exact time between two pictures, jitter included, and that jitter decided, frame after frame, whether a 30 fps game's image reached this refresh of the screen or the next: some images stayed on screen for one refresh, others for three, a judder the FPS counter cannot show since it counts images, not when they appear. The time now counts in whole screen refreshes when it is within 1.5 ms of one. In Super Mario Bros. Crossover's Super Mario World mode, images shown for anything but 2 refreshes went from 5.5% to 3.5%, and the one-then-three pairs are gone; what is left comes from images that take too long to compute.
 - **On Auto, a frame that computes for long gets the faster processor at once.** Auto judges a game over half-second windows, so a level built in one long frame ran entirely at the normal clock, and the clock only went up after it. Now, once a frame has computed for 150 ms, Auto raises the processor until that frame ends, then lowers it again. In Super Mario Bros. Crossover, entering a level takes 0.71 s of computing instead of 0.99 s. Inactif and Actif are unchanged.
 
 ### Fixed
