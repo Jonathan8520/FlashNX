@@ -4,6 +4,10 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 
 ## Unreleased
 
+### Changed
+
+- **On Auto, a frame that computes for long gets the faster processor at once.** Auto judges a game over half-second windows, so a level built in one long frame ran entirely at the normal clock, and the clock only went up after it. Now, once a frame has computed for 150 ms, Auto raises the processor until that frame ends, then lowers it again. In Super Mario Bros. Crossover, entering a level takes 0.71 s of computing instead of 0.99 s. Inactif and Actif are unchanged.
+
 ### Fixed
 
 - **Super Mario Bros. Crossover's castles load** (#159). Every castle level stopped half-built, with an error in the log. When it builds a castle, the game reads a value of a parent class before that class has started. Flash fills in a class's starting values only when that class's own constructor begins, so the value is still 0 and the game moves on; Ruffle filled them in as soon as the object was made, and the game went looking in a list that did not exist yet. FlashNX now does as Flash for a game's own classes.

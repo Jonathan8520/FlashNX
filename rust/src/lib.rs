@@ -2263,6 +2263,13 @@ pub extern "C" fn ruffle_init() -> c_int {
     // `sdmc:/switch/FlashNX/loadunload.off`: an AVM1 loadMovie empties its
     // target clip only when FlashNX polls the load after the tick, as before
     // #162 (a timer of the same tick then still sees the previous movie).
+    // `sdmc:/switch/FlashNX/burst.off`: on AUTO, a long frame stays at the
+    // stock clock, as before (`clock_auto::burst_begin`).
+    let burst = !backend::render::marker_present("burst.off");
+    crate::clock_auto::set_burst(burst);
+    if !burst {
+        log(b"clocks: burst.off present -> long frames stay at the stock clock\n\0");
+    }
     let early_unload = !backend::render::marker_present("loadunload.off");
     ruffle_core::loader::set_flashnx_early_unload(early_unload);
     if !early_unload {
@@ -3255,7 +3262,9 @@ fn render_frame_with_dt(dt: FloatDuration) {
     RENDER_TICKS_ACCUM.fetch_add(render_dt, Ordering::Relaxed);
     TICK_TICKS_MAX.fetch_max(tick_dt, Ordering::Relaxed);
     RENDER_TICKS_MAX.fetch_max(render_dt, Ordering::Relaxed);
-    // OVERCLOCK: AUTO decides on the same two halves of the frame.
+    // OVERCLOCK: a long frame raised for itself comes down, out of the
+    // window; AUTO decides on the same two halves of the frame.
+    clock_auto::burst_end();
     clock_auto::sample(t1, tick_dt, render_dt, player.frame_rate());
 
     // Slow-frame detector. A frame whose wall time (tick + render) blows the
@@ -3577,6 +3586,8 @@ fn script_hook(
     if FROZEN_REQUEST.load(Relaxed) != 0 {
         return (true, ZERO);
     }
+    // OVERCLOCK: AUTO raises the clock for the rest of a long frame.
+    crate::clock_auto::burst_begin(elapsed);
     if elapsed < core::time::Duration::from_millis(500) {
         return (false, ZERO);
     }
@@ -3633,6 +3644,9 @@ fn script_hook(
     let Some(backend) = <dyn std::any::Any>::downcast_mut::<SwitchRenderBackend>(renderer) else {
         return (false, ZERO);
     };
+    // Not at 1785 MHz for as long as the pause stays open; the next hook
+    // after Resume raises it again.
+    crate::clock_auto::burst_end();
     let t0 = unsafe { ruffle_tick_now() };
     let outcome = frozen_pause(backend, elapsed.as_millis() as u64);
     let freq = unsafe { ruffle_tick_freq() }.max(1);

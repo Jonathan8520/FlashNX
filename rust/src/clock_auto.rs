@@ -47,6 +47,7 @@
 //! is 44 C, so this is not expected to fire; it is there so AUTO can never be
 //! the reason a console goes to sleep mid-game.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 extern "C" {
@@ -559,6 +560,120 @@ pub fn apply_setting(setting: u8) -> u8 {
     crate::backend::render::apply_power_mode(setting)
 }
 
+/// A frame that has computed this long gets 1785 MHz until it ends, when AUTO
+/// is at the stock clock (`burst_begin`). Super Mario Bros. Crossover builds
+/// each level in one frame of 0.8 to 1.4 s at 1020 MHz, and AUTO, which judges
+/// half-second windows, only raised the clock after it, for 6 to 9 s of play
+/// that ran at full speed anyway.
+const BURST_AFTER_MS: u64 = 150;
+/// On (default) or off (`burst.off` marker).
+static BURST_ON: AtomicBool = AtomicBool::new(true);
+/// The clock is raised for the frame in progress.
+static BURSTING: AtomicBool = AtomicBool::new(false);
+/// This frame already asked once: one try per frame.
+static BURST_TRIED: AtomicBool = AtomicBool::new(false);
+/// Tick before which no burst is asked, after psm refused one (the battery).
+static BURST_REFUSED_UNTIL: AtomicU64 = AtomicU64::new(0);
+static BURSTS: AtomicU64 = AtomicU64::new(0);
+static BURST_T0: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_burst(on: bool) {
+    BURST_ON.store(on, Ordering::Relaxed);
+}
+
+/// Longest stretch of script the hook saw in this host frame, in µs. Read and
+/// cleared by `burst_end`, which logs it past `BURST_AFTER_MS`: the work done
+/// in a key or mouse handler is in no `SLOW` line (those time `tick` and
+/// `render`), and SMBC builds a level from the key that chose it.
+static LONG_SCRIPT_US: AtomicU64 = AtomicU64::new(0);
+static LONG_LOGGED: AtomicU64 = AtomicU64::new(0);
+
+/// Called from the script hook while a frame computes (every ~10 000 AVM
+/// actions, so ~0.3 ms apart): past `BURST_AFTER_MS`, raise the clock for the
+/// rest of the frame. Nothing to do and no lock taken on every other call.
+pub fn burst_begin(elapsed: core::time::Duration) {
+    LONG_SCRIPT_US.fetch_max(elapsed.as_micros() as u64, Ordering::Relaxed);
+    if elapsed < core::time::Duration::from_millis(BURST_AFTER_MS)
+        || !BURST_ON.load(Ordering::Relaxed)
+        || BURSTING.load(Ordering::Relaxed)
+        || BURST_TRIED.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let Ok(mut g) = GOV.lock() else { return };
+    // Only from the stock clock of AUTO: raised already, or not AUTO at all
+    // (Inactif is the player's choice), or too warm.
+    if g.phase != Phase::Low || g.hot {
+        return;
+    }
+    let now = now();
+    if now < BURST_REFUSED_UNTIL.load(Ordering::Relaxed) || unsafe { flashnx_has_focus() } == 0 {
+        return;
+    }
+    let got = crate::backend::render::apply_power_mode(1);
+    let took_us = self::now().saturating_sub(now) * 1_000_000 / freq();
+    if got != 1 {
+        g.refusals += 1;
+        BURST_REFUSED_UNTIL.store(now + REFUSED_RETRY_S * freq(), Ordering::Relaxed);
+        log(&std::format!(
+            "clocks: auto BURST refused, a frame computing for {} ms, next try in {} s\n",
+            elapsed.as_millis(),
+            REFUSED_RETRY_S,
+        ));
+        return;
+    }
+    BURSTING.store(true, Ordering::Relaxed);
+    BURST_T0.store(now, Ordering::Relaxed);
+    let n = BURSTS.fetch_add(1, Ordering::Relaxed);
+    g.high_since = now.max(1);
+    if n < BURST_LOGGED {
+        log(&std::format!(
+            "clocks: auto BURST up, a frame computing for {} ms, took={}us\n",
+            elapsed.as_millis(),
+            took_us,
+        ));
+    }
+}
+
+/// The first bursts of a game are logged; a game whose every frame is long
+/// would otherwise write two lines a frame. The summary counts them all.
+const BURST_LOGGED: u64 = 20;
+
+/// End of a host frame, before `sample`: back to the stock clock if the frame
+/// was raised, and the long frame is left out of AUTO's window. It was a level
+/// being built or a file being read, not the game's steady pace, and the raise
+/// has already paid for it.
+pub fn burst_end() {
+    BURST_TRIED.store(false, Ordering::Relaxed);
+    let long_us = LONG_SCRIPT_US.swap(0, Ordering::Relaxed);
+    let raised = BURSTING.load(Ordering::Relaxed);
+    if long_us >= BURST_AFTER_MS * 1000 && LONG_LOGGED.fetch_add(1, Ordering::Relaxed) < 50 {
+        log(&std::format!(
+            "script: a frame computed for {} ms in one go ({})\n",
+            long_us / 1000,
+            if raised { "clock raised past 150 ms" } else { "stock clock" },
+        ));
+    }
+    if !BURSTING.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let now = now();
+    let Ok(mut g) = GOV.lock() else { return };
+    if g.phase == Phase::Low {
+        crate::backend::render::apply_power_mode(0);
+    }
+    let took_us = self::now().saturating_sub(now) * 1_000_000 / freq();
+    g.close_high(now);
+    g.win = Window::EMPTY;
+    if BURSTS.load(Ordering::Relaxed) <= BURST_LOGGED {
+        log(&std::format!(
+            "clocks: auto BURST down after {} ms raised, took={}us\n",
+            now.saturating_sub(BURST_T0.load(Ordering::Relaxed)) * 1000 / freq(),
+            took_us,
+        ));
+    }
+}
+
 /// True while the running game is on AUTO.
 pub fn is_auto() -> bool {
     GOV.lock().map(|g| g.phase != Phase::Off).unwrap_or(false)
@@ -597,6 +712,12 @@ pub fn begin_game() {
     g.downs = 0;
     g.refusals = 0;
     g.earlies = 0;
+    BURSTING.store(false, Ordering::Relaxed);
+    BURST_TRIED.store(false, Ordering::Relaxed);
+    BURST_REFUSED_UNTIL.store(0, Ordering::Relaxed);
+    BURSTS.store(0, Ordering::Relaxed);
+    LONG_SCRIPT_US.store(0, Ordering::Relaxed);
+    LONG_LOGGED.store(0, Ordering::Relaxed);
 }
 
 /// The game is gone (the clock itself is restored by main.cpp right after).
@@ -611,9 +732,9 @@ pub fn end_game() {
         g.summarized = true;
         let f = freq();
         log(&std::format!(
-            "clocks: auto summary: raised {} s of {} s, ups={} keeps={} rejects={} downs={} refused={} early={}\n",
+            "clocks: auto summary: raised {} s of {} s, ups={} keeps={} rejects={} downs={} refused={} early={} bursts={}\n",
             g.high_ticks / f, g.auto_ticks / f, g.ups, g.keeps, g.rejects, g.downs, g.refusals,
-            g.earlies,
+            g.earlies, BURSTS.load(Ordering::Relaxed),
         ));
     }
 }

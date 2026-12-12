@@ -88,6 +88,31 @@ static RELEASES: &[Release] = &[
         date: "",
         notes: &[
             Note {
+                kind: Kind::Faster,
+                titles: [
+                    "Long loads go faster on Auto",
+                    "Les longs chargements vont plus vite en Auto",
+                    "Las cargas largas van más rápido en Auto",
+                    "Долгие загрузки быстрее в режиме Auto",
+                    "Lange Ladevorgänge sind mit Auto schneller",
+                    "I caricamenti lunghi sono più veloci in Auto",
+                    "Carregamentos longos ficam mais rápidos no Auto",
+                    "Auto 模式下长时间加载更快",
+                    "Uzun yüklemeler Auto modunda daha hızlı",
+                ],
+                texts: [
+                    "When a game computes for a long time in one go, such as building a level, Auto raises the processor at once, then lowers it again. Super Mario Bros. Crossover enters a level in 0.7 s instead of 1 s.",
+                    "Quand un jeu calcule longtemps d'un coup, par exemple pour construire un niveau, Auto accélère le processeur tout de suite, puis le ralentit à nouveau. Super Mario Bros. Crossover entre dans un niveau en 0,7 s au lieu de 1 s.",
+                    "Cuando un juego calcula mucho tiempo de una vez, como al construir un nivel, Auto acelera el procesador al instante y luego lo vuelve a bajar. Super Mario Bros. Crossover entra en un nivel en 0,7 s en vez de 1 s.",
+                    "Когда игра долго считает за один раз, например строит уровень, Auto сразу ускоряет процессор, а потом снова замедляет. Super Mario Bros. Crossover входит в уровень за 0,7 с вместо 1 с.",
+                    "Wenn ein Spiel lange am Stück rechnet, etwa beim Aufbau eines Levels, beschleunigt Auto den Prozessor sofort und senkt ihn danach wieder. Super Mario Bros. Crossover betritt ein Level in 0,7 s statt 1 s.",
+                    "Quando un gioco calcola a lungo in un colpo solo, come per costruire un livello, Auto accelera subito il processore e poi lo riabbassa. Super Mario Bros. Crossover entra in un livello in 0,7 s invece di 1 s.",
+                    "Quando um jogo calcula por muito tempo de uma vez, como ao montar uma fase, o Auto acelera o processador na hora e depois o reduz de novo. Super Mario Bros. Crossover entra em uma fase em 0,7 s em vez de 1 s.",
+                    "当游戏一次性长时间计算（例如构建关卡）时，Auto 会立即提高处理器频率，结束后再降回来。Super Mario Bros. Crossover 进入关卡只需 0.7 秒，而不是 1 秒。",
+                    "Bir oyun tek seferde uzun süre hesaplama yaptığında, örneğin bir bölüm kurarken, Auto işlemciyi hemen hızlandırır, sonra yeniden yavaşlatır. Super Mario Bros. Crossover bir bölüme 1 sn yerine 0,7 sn'de giriyor.",
+                ],
+            },
+            Note {
                 kind: Kind::Fixed,
                 titles: [
                     "Super Mario Bros. Crossover: castles load",
