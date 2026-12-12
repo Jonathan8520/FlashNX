@@ -11053,7 +11053,7 @@ index 9d02cc0ac..8eda73583 100644
  
  impl Default for NullExecutor {
 diff --git a/core/src/bitmap/bitmap_data.rs b/core/src/bitmap/bitmap_data.rs
-index 29eb34fdc..eb7c33e5b 100644
+index 29eb34fdc..21a58bc95 100644
 --- a/core/src/bitmap/bitmap_data.rs
 +++ b/core/src/bitmap/bitmap_data.rs
 @@ -15,6 +15,222 @@ use std::ops::Range;
@@ -11587,6 +11587,61 @@ index 29eb34fdc..eb7c33e5b 100644
      }
  
      // Updates the data stored with our `BitmapHandle` if this `BitmapRawData`
+@@ -970,27 +1327,34 @@ fn copy_pixels_to_bitmapdata(
+     area: PixelRegion,
+ ) {
+     let buffer_width_pixels = buffer_width / 4;
+-
++    if area.x_max <= area.x_min || area.y_max <= area.y_min {
++        return;
++    }
++
++    // FlashNX: a row at a time into the pixels, instead of `set_pixel32_raw`
++    // per pixel (which bumps the generation and checks the sharing each time).
++    // Super Mario Bros. Crossover reads back every box it measures
++    // (`MessageBox.getVisibleBounds`: draw, then getColorBoundsRect), and this
++    // loop was 4.6 % of its slow frames. Same pixels, same generation change.
++    let transparent = write.transparency();
++    let width = write.width() as usize;
++    let row_len = (area.x_max - area.x_min) as usize;
++    let pixels = write.raw_pixels_mut();
+     for y in area.y_min..area.y_max {
+-        for x in area.x_min..area.x_max {
+-            // note: this order of conversions helps llvm realize the index is 4-byte-aligned
+-            let ind = (((x - area.x_min) + (y - area.y_min) * buffer_width_pixels) as usize) * 4;
+-
+-            // TODO(mid): optimize this A LOT
+-            let r = buffer[ind];
+-            let g = buffer[ind + 1usize];
+-            let b = buffer[ind + 2usize];
+-            let a = if write.transparency() {
+-                buffer[ind + 3usize]
+-            } else {
+-                255
+-            };
+-
+-            let nc = Color::rgba(r, g, b, a);
+-
+-            // Ignore the original color entirely - the blending (including alpha)
+-            // was done by the renderer when it wrote over the previous texture contents.
+-            write.set_pixel32_raw(x, y, nc);
++        let src_start = ((y - area.y_min) * buffer_width_pixels) as usize * 4;
++        let src = &buffer[src_start..src_start + row_len * 4];
++        let dst_start = area.x_min as usize + y as usize * width;
++        let dst = &mut pixels[dst_start..dst_start + row_len];
++        // Ignore the original color entirely - the blending (including alpha)
++        // was done by the renderer when it wrote over the previous texture contents.
++        if transparent {
++            for (d, s) in dst.iter_mut().zip(src.chunks_exact(4)) {
++                *d = Color::rgba(s[0], s[1], s[2], s[3]);
++            }
++        } else {
++            for (d, s) in dst.iter_mut().zip(src.chunks_exact(4)) {
++                *d = Color::rgba(s[0], s[1], s[2], 255);
++            }
+         }
+     }
+ }
 diff --git a/core/src/bitmap/operations.rs b/core/src/bitmap/operations.rs
 index 92bb2f430..ad8be9381 100644
 --- a/core/src/bitmap/operations.rs

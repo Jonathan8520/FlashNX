@@ -1398,6 +1398,20 @@ completion. Test `avm1/loadmovie_interval_after_unload` (the
 test harness shows the same race as FlashNX). Expected output written from
 the rule, not measured on Flash Player 32. Marker `loadunload.off`.
 
+**`core/src/bitmap/bitmap_data.rs`: a GPU readback goes into the BitmapData a
+row at a time (2026-12-12).**
+
+`copy_pixels_to_bitmapdata` (upstream's "TODO(mid): optimize this A LOT")
+wrote every pixel through `set_pixel32_raw`, which bumps the generation and
+checks the sharing each time. It now takes the pixels once
+(`raw_pixels_mut`) and converts each row in a tight loop; the RGBA bytes are
+already `Color`'s layout. Same pixels, one generation change instead of one
+per pixel. Super Mario Bros. Crossover reads back every box it measures
+(`MessageBox.getVisibleBounds`: draw into a new BitmapData, then
+getColorBoundsRect), and the loop was 4.6 % of its slow frames in the Super
+Mario World mode. Full Ruffle suite unchanged (4074 passed, the two known
+failures).
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX
