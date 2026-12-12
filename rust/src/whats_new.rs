@@ -140,6 +140,31 @@ static RELEASES: &[Release] = &[
             Note {
                 kind: Kind::Fixed,
                 titles: [
+                    "Orange Roulette: clicks work again",
+                    "Orange Roulette : les clics remarchent",
+                    "Orange Roulette: los clics vuelven a funcionar",
+                    "Orange Roulette: клики снова работают",
+                    "Orange Roulette: Klicks gehen wieder",
+                    "Orange Roulette: i clic funzionano di nuovo",
+                    "Orange Roulette: os cliques voltam a funcionar",
+                    "Orange Roulette：点击恢复正常",
+                    "Orange Roulette: tıklamalar yine çalışıyor",
+                ],
+                texts: [
+                    "After choosing Iron or Easy, \"Click screen to continue\" never moved on. The fix for Super Mario Bros. Crossover's castles fixes it too.",
+                    "Après le choix d'Iron ou d'Easy, « Click screen to continue » ne passait jamais. Le correctif des châteaux de Super Mario Bros. Crossover le répare aussi.",
+                    "Tras elegir Iron o Easy, «Click screen to continue» nunca avanzaba. La corrección de los castillos de Super Mario Bros. Crossover también lo arregla.",
+                    "После выбора Iron или Easy экран «Click screen to continue» никогда не пропускался. Исправление замков Super Mario Bros. Crossover чинит и это.",
+                    "Nach der Wahl von Iron oder Easy ging „Click screen to continue“ nie weiter. Die Korrektur für die Burgen von Super Mario Bros. Crossover behebt auch das.",
+                    "Dopo aver scelto Iron o Easy, «Click screen to continue» non andava mai avanti. La correzione dei castelli di Super Mario Bros. Crossover sistema anche questo.",
+                    "Depois de escolher Iron ou Easy, \"Click screen to continue\" nunca avançava. A correção dos castelos de Super Mario Bros. Crossover resolve isso também.",
+                    "选择 Iron 或 Easy 后，“Click screen to continue” 一直无法继续。修复 Super Mario Bros. Crossover 城堡的改动也解决了这个问题。",
+                    "Iron veya Easy seçildikten sonra \"Click screen to continue\" hiç ilerlemiyordu. Super Mario Bros. Crossover kalelerinin düzeltmesi bunu da düzeltiyor.",
+                ],
+            },
+            Note {
+                kind: Kind::Fixed,
+                titles: [
                     "Curiously Strong All Night Long unblocked",
                     "Curiously Strong All Night Long débloqué",
                     "Curiously Strong All Night Long desbloqueado",
