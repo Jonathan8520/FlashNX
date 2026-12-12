@@ -1348,6 +1348,56 @@ as atoms or pointers; what their zero reads as was not checked). Test
 `property_priority` SWF), output written from the rule above, not from Flash
 Player. Validated on the console: castles load.
 
+**`core/src/display_object/movie_clip.rs`: a clip that masks another one
+through `setMask` is never an AVM1 drop target (FlashNX #162).**
+
+`_droptarget` comes from `run_mouse_pick(context, false)`, and
+`MovieClip::mouse_pick_avm1` treated a clip that masks another one like any
+other clip: with no button handler of its own, its shapes made it the hit.
+AVM2's pick already refuses such a clip ("If we're masking another object,
+we can't be hit"), and so does Gnash for Flash Player (a dynamic mask that
+takes no mouse event is hit by no point). Curiously Strong All Night Long
+masks its scene with a filled 618x385 rectangle drawn above it
+(`room.clip.setMask(bgM)`): every item dropped on a person read
+`_droptarget = /objModel/clipContain/bgM` and went back to the inventory, so
+the game never left its first screen. With `!require_button_mode` (drop
+targets, the context menu), such a clip and its children now give `None`,
+unless the clip itself is in button mode; clicks are unchanged. Our pick into
+clip layers (Stick War, #80) is now for clicks only as well: in Gnash a mask
+layer is never a drop target either. Test `avm1/drag_drop_setmask`:
+`drag_drop`'s SWF with a frame script (FFDec) that draws a cover over the
+whole stage, above every target, and sets it as `drop1`'s mask; the expected
+output is `drag_drop`'s, unchanged. Without the fix every drop reads
+`/cover`. Behind `maskfix.off`.
+
+**`core/src/loader.rs`, `core/src/player.rs`: an AVM1 `loadMovie` empties
+its target before any timer runs (FlashNX #162).**
+
+Upstream empties the target of a load (unload, delete its properties, enter
+the initial loading movie) when the load's future is first polled. FlashNX
+polls futures after `Player::tick`, and inside a tick `update_timers` runs
+after the frames: a `setInterval` made by a frame script fires first, and
+still sees the previous movie. Flash Player handles the load once the actions
+that asked for it have run, before any timer. Curiously Strong All Night
+Long loads each cut scene into one clip and polls a `pLoaded()` that the
+scene defines on its first frame (`getBytesLoaded() >= getBytesTotal()`,
+then `stop()`): the poll read the previous scene's, complete, played the
+clip, and the new scene then stopped on its first frame for good, so the
+game never got its turn back (Bubbles' gum, the first screen's way out).
+`MovieLoader` keeps an AVM1 load's URL and a `flashnx_begun` flag; upstream's
+emptying block moved unchanged to `MovieLoader::flashnx_begin`, which runs
+once per load: from `LoadManager::flashnx_begin_pending_avm1`, called at the
+start of `tick` and before `update_timers`, or from the future if it gets
+there first. The start event (`onLoadStart`, AVM2 `open`) stays in the
+future, next to the load's progress and completion: firing it early put
+every `onLoadStart` of `avm1/mcl_loadclip` ahead of the first load's
+completion. Test `avm1/loadmovie_interval_after_unload` (the
+`loadmovie_var_persistence` SWFs, frame script compiled with FFDec): an
+`onEnterFrame` loads `clip2.swf` over `clip1.swf` and a 10 ms interval reads
+`clip1`'s variable; without the change it still reads `example value` (the
+test harness shows the same race as FlashNX). Expected output written from
+the rule, not measured on Flash Player 32. Marker `loadunload.off`.
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX

@@ -13878,7 +13878,7 @@ index c4f4a8880..a16dedb62 100644
              bounds,
          }
 diff --git a/core/src/display_object/movie_clip.rs b/core/src/display_object/movie_clip.rs
-index baa4a03c5..5b26b2d21 100644
+index baa4a03c5..301865cfd 100644
 --- a/core/src/display_object/movie_clip.rs
 +++ b/core/src/display_object/movie_clip.rs
 @@ -16,7 +16,7 @@ use crate::backend::audio::{AudioManager, SoundInstanceHandle};
@@ -14473,7 +14473,31 @@ index baa4a03c5..5b26b2d21 100644
              drawing.render(context);
          }
          self.render_children(context);
-@@ -3019,6 +3319,24 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
+@@ -2972,6 +3272,23 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
+         }
+ 
+         if self.visible() {
++            // FlashNX (#162): a clip that masks another one through setMask
++            // is never a drop target, as AVM2 below already has it ("If we're
++            // masking another object, we can't be hit") and as Gnash has it
++            // for Flash Player (a dynamic mask that takes no mouse event is
++            // hit by no point). Curiously Strong All Night Long masks its
++            // whole scene with a filled rectangle drawn above it, so every
++            // item dropped on a person gave that mask as `_droptarget` and
++            // went back to the inventory. Clicks (`require_button_mode`) are
++            // left as they were.
++            if !require_button_mode
++                && crate::display_object::flashnx_mask_fixes()
++                && self.maskee().is_some()
++                && !self.is_button_mode(context)
++            {
++                return None;
++            }
++
+             let this: InteractiveObject<'gc> = self.into();
+             let local_matrix = self.global_to_local_matrix()?;
+ 
+@@ -3019,6 +3336,26 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
                              result = None;
                          }
                      }
@@ -14485,7 +14509,9 @@ index baa4a03c5..5b26b2d21 100644
 +                    // its mask and is still refused outside it, which is what
 +                    // the 2021 attempt (ruffle#5247, reverted in #5471 over
 +                    // Steppenwolf, #5470) lost by picking into the mask first.
-+                    if result.is_none()
++                    // Clicks only: a mask layer is never a drop target (#162).
++                    if require_button_mode
++                        && result.is_none()
 +                        && crate::display_object::flashnx_mask_fixes()
 +                        && let Some(mask) = child.as_interactive()
 +                        && !mask.as_displayobject().movie().is_action_script_3()
@@ -14498,7 +14524,7 @@ index baa4a03c5..5b26b2d21 100644
                  } else if result.is_none() {
                      if let Some(child) = child.as_interactive() {
                          result = if !child.as_displayobject().movie().is_action_script_3() {
-@@ -3437,14 +3755,15 @@ impl<'gc, 'a> MovieClipShared<'gc> {
+@@ -3437,14 +3774,15 @@ impl<'gc, 'a> MovieClipShared<'gc> {
          let define_bits_lossless = reader.read_define_bits_lossless(version)?;
          let bitmap = Gc::new(
              context.gc(),
@@ -14517,7 +14543,7 @@ index baa4a03c5..5b26b2d21 100644
          );
          self.library_mut(context)
              .register_character(define_bits_lossless.id, Character::Bitmap(bitmap));
-@@ -3562,13 +3881,17 @@ impl<'gc, 'a> MovieClipShared<'gc> {
+@@ -3562,13 +3900,17 @@ impl<'gc, 'a> MovieClipShared<'gc> {
          let library = self.library_mut(context);
          let (id, jpeg_data) = reader.read_define_bits()?;
          let jpeg_tables = library.jpeg_tables();
@@ -14539,7 +14565,7 @@ index baa4a03c5..5b26b2d21 100644
                  alpha: None,
                  width,
                  height,
-@@ -3589,7 +3912,8 @@ impl<'gc, 'a> MovieClipShared<'gc> {
+@@ -3589,7 +3931,8 @@ impl<'gc, 'a> MovieClipShared<'gc> {
          let bitmap = Character::Bitmap(Gc::new(
              context.gc(),
              BitmapCharacter::new(CompressedBitmap::Jpeg {
@@ -14549,7 +14575,7 @@ index baa4a03c5..5b26b2d21 100644
                  alpha: None,
                  width,
                  height,
-@@ -3612,8 +3936,9 @@ impl<'gc, 'a> MovieClipShared<'gc> {
+@@ -3612,8 +3955,9 @@ impl<'gc, 'a> MovieClipShared<'gc> {
          let bitmap = Character::Bitmap(Gc::new(
              context.gc(),
              BitmapCharacter::new(CompressedBitmap::Jpeg {
@@ -14561,7 +14587,7 @@ index baa4a03c5..5b26b2d21 100644
                  width,
                  height,
              }),
-@@ -3842,7 +4167,8 @@ impl<'gc, 'a> MovieClipShared<'gc> {
+@@ -3842,7 +4186,8 @@ impl<'gc, 'a> MovieClipShared<'gc> {
          reader: &mut SwfStream<'a>,
      ) -> Result<(), Error> {
          let sound = reader.read_define_sound()?;
@@ -14571,7 +14597,7 @@ index baa4a03c5..5b26b2d21 100644
              self.library_mut(context)
                  .register_character(sound.id, Character::Sound(handle));
          } else {
-@@ -3968,11 +4294,35 @@ impl<'gc, 'a> MovieClipShared<'gc> {
+@@ -3968,11 +4313,35 @@ impl<'gc, 'a> MovieClipShared<'gc> {
      }
  
      #[inline]
@@ -14611,7 +14637,7 @@ index baa4a03c5..5b26b2d21 100644
  
          Ok(())
      }
-@@ -4937,7 +5287,7 @@ pub enum QueuedTagAction {
+@@ -4937,7 +5306,7 @@ pub enum QueuedTagAction {
  bitflags! {
      /// Boolean state flags used by `MovieClip`.
      #[derive(Clone, Copy)]
@@ -14620,7 +14646,7 @@ index baa4a03c5..5b26b2d21 100644
          /// Whether this `MovieClip` has run its initial frame.
          const INITIALIZED             = 1 << 0;
  
-@@ -4968,6 +5318,17 @@ bitflags! {
+@@ -4968,6 +5337,17 @@ bitflags! {
  
          /// Whether the AVM2 constructor of this `MovieClip` threw an error.
          const AVM2_CONSTRUCTOR_FAILED = 1 << 7;
@@ -16792,7 +16818,7 @@ index 7cf6c74de..73221b047 100644
      pub fn default_font(
          &mut self,
 diff --git a/core/src/loader.rs b/core/src/loader.rs
-index 0018203a0..e4d213026 100644
+index 0018203a0..9d85dc063 100644
 --- a/core/src/loader.rs
 +++ b/core/src/loader.rs
 @@ -33,7 +33,7 @@ use crate::limits::ExecutionLimit;
@@ -16804,7 +16830,70 @@ index 0018203a0..e4d213026 100644
  use crate::vminterface::Instantiator;
  use chardetng::EncodingDetector;
  use encoding_rs::{UTF_8, WINDOWS_1252};
-@@ -393,7 +393,7 @@ impl<'gc> LoadManager<'gc> {
+@@ -309,6 +309,10 @@ impl<'gc> LoadManager<'gc> {
+             }
+         }
+ 
++        // FlashNX (#162): an AVM1 load keeps its URL, so that
++        // `flashnx_begin_pending_avm1` can empty the target before timers run.
++        let flashnx_request_url = matches!(vm_data, MovieLoaderVMData::Avm1 { .. })
++            .then(|| request.url().to_string());
+         let loader = MovieLoader {
+             self_handle: None,
+             target_clip,
+@@ -316,12 +320,51 @@ impl<'gc> LoadManager<'gc> {
+             loader_status: LoaderStatus::Pending,
+             from_bytes: false,
+             movie: None,
++            flashnx_request_url,
++            flashnx_begun: false,
+         };
+         let handle = self.add_loader(loader);
+         let loader = self.get_loader_mut(handle).unwrap();
+         loader.movie_loader(player, request, loader_url)
+     }
+ 
++    /// FlashNX (#162): empty the target of every AVM1 movie load asked for
++    /// since the last call, as Flash Player does once the actions that asked
++    /// for it have run, and before any timer fires.
++    ///
++    /// Ruffle did it when the load's future was first polled, after the whole
++    /// `Player::tick`. A `setInterval` made in a frame script fires in that
++    /// same tick (`update_timers` runs after the frames), so it still saw the
++    /// clip's previous movie. Curiously Strong All Night Long loads each
++    /// cut scene into one clip and polls a `pLoaded()` the scene itself
++    /// defines: it read the previous scene's, already complete, and played the
++    /// new one before it arrived, which then stopped on its first frame for
++    /// good and never handed the game back.
++    pub fn flashnx_begin_pending_avm1(uc: &mut UpdateContext<'gc>) {
++        if !flashnx_early_unload() {
++            return;
++        }
++        let pending: Vec<LoaderHandle> = uc
++            .load_manager
++            .0
++            .iter()
++            .filter(|(_, l)| {
++                !l.flashnx_begun
++                    && l.flashnx_request_url.is_some()
++                    && l.loader_status == LoaderStatus::Pending
++            })
++            .map(|(handle, _)| handle)
++            .collect();
++        for handle in pending {
++            let request_url = match uc.load_manager.get_loader(handle) {
++                Some(l) => l.flashnx_request_url.clone().unwrap_or_default(),
++                None => continue,
++            };
++            let resolved_url = uc.navigator.resolve_url(&request_url);
++            let _ = MovieLoader::flashnx_begin(handle, uc, &request_url, resolved_url);
++        }
++    }
++
+     pub fn load_asset_movie(
+         uc: &UpdateContext<'gc>,
+         request: Request,
+@@ -393,7 +436,7 @@ impl<'gc> LoadManager<'gc> {
      pub fn load_movie_into_clip_bytes(
          context: &mut UpdateContext<'gc>,
          target_clip: DisplayObject<'gc>,
@@ -16813,7 +16902,104 @@ index 0018203a0..e4d213026 100644
          vm_data: MovieLoaderVMData<'gc>,
      ) -> Result<(), Error> {
          let loader = MovieLoader {
-@@ -820,6 +820,7 @@ impl<'gc> MovieLoader<'gc> {
+@@ -403,6 +446,8 @@ impl<'gc> LoadManager<'gc> {
+             loader_status: LoaderStatus::Pending,
+             movie: None,
+             from_bytes: true,
++            flashnx_request_url: None,
++            flashnx_begun: false,
+         };
+         let handle = context.load_manager.add_loader(loader);
+         MovieLoader::movie_loader_bytes(handle, context, bytes)
+@@ -575,6 +620,28 @@ pub struct MovieLoader<'gc> {
+ 
+     /// Whether or not this was loaded as a result of a `Loader.loadBytes` call
+     from_bytes: bool,
++
++    /// FlashNX (#162): the URL an AVM1 load asked for (None for AVM2 and
++    /// `loadBytes`), and whether its target was already emptied
++    /// (`flashnx_begin`).
++    #[collect(require_static)]
++    flashnx_request_url: Option<String>,
++    #[collect(require_static)]
++    flashnx_begun: bool,
++}
++
++/// FlashNX (#162): AVM1 loads empty their target before timers run (see
++/// `LoadManager::flashnx_begin_pending_avm1`). On unless FlashNX finds
++/// `loadunload.off`.
++static FLASHNX_EARLY_UNLOAD: std::sync::atomic::AtomicBool =
++    std::sync::atomic::AtomicBool::new(true);
++
++pub fn set_flashnx_early_unload(on: bool) {
++    FLASHNX_EARLY_UNLOAD.store(on, std::sync::atomic::Ordering::Relaxed);
++}
++
++fn flashnx_early_unload() -> bool {
++    FLASHNX_EARLY_UNLOAD.load(std::sync::atomic::Ordering::Relaxed)
+ }
+ 
+ impl<'gc> MovieLoader<'gc> {
+@@ -682,44 +749,29 @@ impl<'gc> MovieLoader<'gc> {
+                     None => return Err(Error::Cancelled),
+                 };
+ 
+-                if uc.load_manager.load_cancelled_avm1(handle) {
+-                    tracing::warn!("movie_loader: Target clip was already AVM1 removed");
+-                    return Err(Error::Cancelled);
+-                }
+-
+                 replacing_root_movie = uc
+                     .stage
+                     .root_clip()
+                     .map(|root| DisplayObject::ptr_eq(clip, root))
+                     .unwrap_or(false);
+ 
+-                if let Some(mc) = clip.as_movie_clip() {
+-                    if !mc.movie().is_action_script_3() {
+-                        mc.avm1_unload(uc);
+-
+-                        // Clear deletable properties on the target before loading.
+-                        // Properties written during the subsequent onLoad events will persist.
+-                        // Note: skip this step when we can't execute code (swf_version is 0).
+-                        //   This will happen in case we're replacing an error movie.
+-                        if let Some(clip_object) = mc.object1()
+-                            && mc.swf_version() > 0
+-                        {
+-                            let mut activation = Activation::from_nothing(
+-                                uc,
+-                                ActivationIdentifier::root("unknown"),
+-                                clip,
+-                            );
+-
+-                            for key in clip_object.get_keys(&mut activation, true) {
+-                                clip_object.delete(&mut activation, key);
+-                            }
+-                        }
++                // FlashNX (#162): the target may already have been emptied
++                // before this tick's timers (`flashnx_begin_pending_avm1`).
++                if uc.load_manager.get_loader(handle).is_some_and(|l| l.flashnx_begun) {
++                    let failed = uc
++                        .load_manager
++                        .get_loader(handle)
++                        .is_some_and(|l| l.loader_status == LoaderStatus::Failed);
++                    if failed || uc.load_manager.load_cancelled_avm1(handle) {
++                        return Err(Error::Cancelled);
+                     }
+-
+-                    // Before the actual SWF is loaded, an initial loading state is entered.
+-                    MovieLoader::load_initial_loading_swf(mc, uc, &request_url, resolved_url);
++                } else {
++                    MovieLoader::flashnx_begin(handle, uc, &request_url, resolved_url)?;
+                 }
+ 
++                // The start event stays here, with the load's own progress and
++                // completion: MovieClipLoader's onLoadStart, one load after
++                // the other (avm1/mcl_loadclip).
+                 MovieLoader::movie_loader_start(handle, uc)
+             })?;
+ 
+@@ -820,6 +872,7 @@ impl<'gc> MovieLoader<'gc> {
                  status,
                  redirected,
                  loader_url,
@@ -16821,7 +17007,7 @@ index 0018203a0..e4d213026 100644
              )
          })?;
          Ok(())
-@@ -859,7 +860,7 @@ impl<'gc> MovieLoader<'gc> {
+@@ -859,7 +912,7 @@ impl<'gc> MovieLoader<'gc> {
      pub fn movie_loader_bytes(
          handle: LoaderHandle,
          uc: &mut UpdateContext<'gc>,
@@ -16830,7 +17016,7 @@ index 0018203a0..e4d213026 100644
      ) -> Result<(), Error> {
          let clip = match uc.load_manager.get_loader(handle) {
              Some(Self { target_clip, .. }) => *target_clip,
-@@ -882,9 +883,9 @@ impl<'gc> MovieLoader<'gc> {
+@@ -882,9 +935,9 @@ impl<'gc> MovieLoader<'gc> {
          let loader_url = Some(uc.root_swf.url().to_string());
  
          if replacing_root_movie {
@@ -16842,7 +17028,7 @@ index 0018203a0..e4d213026 100644
              avm2_stub_method_context!(
                  uc,
                  "flash.display.Loader",
-@@ -895,8 +896,67 @@ impl<'gc> MovieLoader<'gc> {
+@@ -895,8 +948,67 @@ impl<'gc> MovieLoader<'gc> {
              return Ok(());
          }
  
@@ -16899,19 +17085,19 @@ index 0018203a0..e4d213026 100644
 +    };
 +    if *head.get(3)? < 9 {
 +        return Some(false);
-+    }
+     }
 +    let nbits = (*head.get(8)? >> 3) as usize;
 +    let first_tag = 8 + (5 + 4 * nbits).div_ceil(8) + 4;
 +    let code_len = u16::from_le_bytes([*head.get(first_tag)?, *head.get(first_tag + 1)?]);
 +    if code_len >> 6 != 69 {
 +        return Some(false);
-     }
++    }
 +    let body = if code_len & 0x3F == 0x3F { first_tag + 6 } else { first_tag + 2 };
 +    Some(*head.get(body)? & 0x08 != 0)
  }
  
  /// Kick off the root movie load.
-@@ -1600,6 +1660,8 @@ impl<'gc> MovieLoader<'gc> {
+@@ -1600,6 +1712,8 @@ impl<'gc> MovieLoader<'gc> {
          status: u16,
          redirected: bool,
          loader_url: Option<String>,
@@ -16920,7 +17106,7 @@ index 0018203a0..e4d213026 100644
      ) -> Result<(), Error> {
          let sniffed_type = ContentType::sniff(data);
          let length = data.len();
-@@ -1607,7 +1669,9 @@ impl<'gc> MovieLoader<'gc> {
+@@ -1607,7 +1721,9 @@ impl<'gc> MovieLoader<'gc> {
          if sniffed_type == ContentType::Unknown
              && let Ok(data) = extract_swz(data)
          {
@@ -16931,7 +17117,7 @@ index 0018203a0..e4d213026 100644
          }
          let (clip, vm_data, from_bytes) = match uc.load_manager.get_loader(handle) {
              Some(Self {
-@@ -1648,7 +1712,12 @@ impl<'gc> MovieLoader<'gc> {
+@@ -1648,7 +1764,12 @@ impl<'gc> MovieLoader<'gc> {
  
          let movie = match sniffed_type {
              ContentType::Swf => {
@@ -16945,7 +17131,7 @@ index 0018203a0..e4d213026 100644
  
                  if matches!(vm_data, MovieLoaderVMData::Avm1 { .. }) {
                      // If AVM1 loads a SWF, that SWF is always interpreted as
-@@ -2042,6 +2111,8 @@ impl<'gc> MovieLoader<'gc> {
+@@ -2042,6 +2163,8 @@ impl<'gc> MovieLoader<'gc> {
              // frame behind objects placed by the timeline (even if they were
              // both placed in the same frame to begin with).
              mc.base().set_skip_next_enter_frame(true);
@@ -16954,6 +17140,65 @@ index 0018203a0..e4d213026 100644
  
              let flashvars = movie.as_ref().unwrap().parameters();
              if let Some(object) = mc.object1() {
+@@ -2231,6 +2354,58 @@ impl<'gc> MovieLoader<'gc> {
+     /// attributes have certain initial loading values to signal that the file is
+     /// currently being loaded and neither an error has occurred nor the first frame
+     /// has been successfully loaded yet.
++    /// What a movie load does to its target before its data arrives: empty an
++    /// AVM1 target (unload it, clear its properties) and put it in the initial
++    /// loading state. Done once per load: by the future when first polled, or
++    /// earlier by `LoadManager::flashnx_begin_pending_avm1` (FlashNX #162).
++    /// The code is upstream's, moved here unchanged; the start event that
++    /// followed it stays in the future.
++    fn flashnx_begin(
++        handle: LoaderHandle,
++        uc: &mut UpdateContext<'gc>,
++        request_url: &str,
++        resolved_url: Result<Url, ParseError>,
++    ) -> Result<(), Error> {
++        let clip = match uc.load_manager.get_loader_mut(handle) {
++            Some(loader) => {
++                loader.flashnx_begun = true;
++                loader.target_clip
++            }
++            None => return Err(Error::Cancelled),
++        };
++
++        if uc.load_manager.load_cancelled_avm1(handle) {
++            tracing::warn!("movie_loader: Target clip was already AVM1 removed");
++            return Err(Error::Cancelled);
++        }
++
++        if let Some(mc) = clip.as_movie_clip() {
++            if !mc.movie().is_action_script_3() {
++                mc.avm1_unload(uc);
++
++                // Clear deletable properties on the target before loading.
++                // Properties written during the subsequent onLoad events will persist.
++                // Note: skip this step when we can't execute code (swf_version is 0).
++                //   This will happen in case we're replacing an error movie.
++                if let Some(clip_object) = mc.object1()
++                    && mc.swf_version() > 0
++                {
++                    let mut activation =
++                        Activation::from_nothing(uc, ActivationIdentifier::root("unknown"), clip);
++
++                    for key in clip_object.get_keys(&mut activation, true) {
++                        clip_object.delete(&mut activation, key);
++                    }
++                }
++            }
++
++            // Before the actual SWF is loaded, an initial loading state is entered.
++            MovieLoader::load_initial_loading_swf(mc, uc, request_url, resolved_url);
++        }
++
++        Ok(())
++    }
++
+     fn load_initial_loading_swf(
+         mc: MovieClip<'gc>,
+         uc: &mut UpdateContext<'gc>,
 diff --git a/core/src/local_connection.rs b/core/src/local_connection.rs
 index 546294937..bbf4fb582 100644
 --- a/core/src/local_connection.rs
@@ -17122,7 +17367,7 @@ index a231dc080..6bddaeb2a 100644
      }
  }
 diff --git a/core/src/player.rs b/core/src/player.rs
-index edb74cccb..edcc1ff8d 100644
+index edb74cccb..9210dcddf 100644
 --- a/core/src/player.rs
 +++ b/core/src/player.rs
 @@ -43,6 +43,7 @@ use crate::frame_lifecycle::{FramePhase, run_all_phases_avm2};
@@ -17434,7 +17679,7 @@ index edb74cccb..edcc1ff8d 100644
  #[derive(Copy, Clone, Debug, Eq, PartialEq)]
  enum RunState {
      Playing,
-@@ -519,11 +807,190 @@ impl Player {
+@@ -519,11 +807,198 @@ impl Player {
          FloatDuration::from_millis(self.frame_time(1000.0))
      }
  
@@ -17622,10 +17867,18 @@ index edb74cccb..edcc1ff8d 100644
 +            a::FLASHNX_MCREF_TICKS.store(0, Ordering::Relaxed);
 +        }
 +
++        // FlashNX (#162): AVM1 loads asked for since the last tick (a click,
++        // a key) empty their target before the frames run, as the future
++        // would have between two ticks on Ruffle's desktop and web players.
++        // FlashNX polls loader futures only after `tick`.
++        self.mutate_with_update_context(|uc| {
++            crate::loader::LoadManager::flashnx_begin_pending_avm1(uc)
++        });
++
          self.frame_accumulator += dt;
          let frame_duration = self.frame_duration();
  
-@@ -554,6 +1021,10 @@ impl Player {
+@@ -554,6 +1029,10 @@ impl Player {
              }
          }
  
@@ -17636,7 +17889,7 @@ index edb74cccb..edcc1ff8d 100644
          // Now that we're done running code,
          // we can stop pretending that more time passed than actually did.
          // Note: update_timers(dt) doesn't need to see this either.
-@@ -577,6 +1048,10 @@ impl Player {
+@@ -577,6 +1056,10 @@ impl Player {
                  .audio_skew_time(context.audio, cur_frame_offset)
          });
          self.frame_accumulator += FloatDuration::from_secs(audio_skew);
@@ -17647,7 +17900,7 @@ index edb74cccb..edcc1ff8d 100644
  
          self.update_sockets();
          self.update_net_connections();
-@@ -2038,10 +2513,33 @@ impl Player {
+@@ -2038,10 +2521,33 @@ impl Player {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
  
          if invalidated {
@@ -17681,7 +17934,7 @@ index edb74cccb..edcc1ff8d 100644
          }
  
          let mut background_color = Color::WHITE;
-@@ -2058,7 +2556,7 @@ impl Player {
+@@ -2058,7 +2564,7 @@ impl Player {
                  library: &gc_root.library,
                  transform_stack: &mut this.transform_stack,
                  is_offscreen: false,
@@ -17690,7 +17943,7 @@ index edb74cccb..edcc1ff8d 100644
                  stage,
              };
  
-@@ -2296,7 +2794,7 @@ impl Player {
+@@ -2296,7 +2802,7 @@ impl Player {
                  external_interface,
                  start_time: this.start_time,
                  update_start: Instant::now(),
@@ -17699,7 +17952,7 @@ index edb74cccb..edcc1ff8d 100644
                  focus_tracker: stage.focus_tracker(),
                  times_get_time_called: 0,
                  time_offset: &mut this.time_offset,
-@@ -2355,6 +2853,98 @@ impl Player {
+@@ -2355,6 +2861,98 @@ impl Player {
          self.debug_ui.borrow_mut()
      }
  
@@ -17798,7 +18051,7 @@ index edb74cccb..edcc1ff8d 100644
      /// Update the current state of the player.
      ///
      /// The given function will be called with the current stage root, current
-@@ -2382,7 +2972,126 @@ impl Player {
+@@ -2382,7 +2980,126 @@ impl Player {
          self.update_mouse_state(EnumSet::empty(), false, &mut false);
  
          // GC
@@ -17926,7 +18179,22 @@ index edb74cccb..edcc1ff8d 100644
  
          rval
      }
-@@ -2956,6 +3665,9 @@ impl PlayerBuilder {
+@@ -2419,8 +3136,12 @@ impl Player {
+     /// Update all AVM-based timers (such as created via setInterval).
+     /// Returns the approximate amount of time until the next timer tick.
+     pub fn update_timers(&mut self, dt: FloatDuration) {
+-        self.time_til_next_timer =
+-            self.mutate_with_update_context(|context| Timers::update_timers(context, dt));
++        self.time_til_next_timer = self.mutate_with_update_context(|context| {
++            // FlashNX (#162): AVM1 loads asked for by this tick's frames empty
++            // their target before any timer fires, as in Flash Player.
++            crate::loader::LoadManager::flashnx_begin_pending_avm1(context);
++            Timers::update_timers(context, dt)
++        });
+     }
+ 
+     /// Update connected Sockets.
+@@ -2956,6 +3677,9 @@ impl PlayerBuilder {
      pub fn build(self) -> Arc<Mutex<Player>> {
          use crate::backend::*;
          use ruffle_video::null;
@@ -17936,7 +18204,7 @@ index edb74cccb..edcc1ff8d 100644
          let audio = self
              .audio
              .unwrap_or_else(|| Box::new(audio::NullAudioBackend::new()));
-@@ -3173,10 +3885,77 @@ pub struct DragObject<'gc> {
+@@ -3173,10 +3897,77 @@ pub struct DragObject<'gc> {
      pub constraint: Rectangle<Twips>,
  }
  
@@ -18843,6 +19111,248 @@ index 59aa92105..b003a6d7a 100644
  pub enum Value<'a> {
      Undefined,
      Null,
+diff --git a/tests/tests/swfs/avm1/drag_drop_setmask/input.json b/tests/tests/swfs/avm1/drag_drop_setmask/input.json
+new file mode 100644
+index 000000000..1a8566089
+--- /dev/null
++++ b/tests/tests/swfs/avm1/drag_drop_setmask/input.json
+@@ -0,0 +1,131 @@
++[
++  {
++    "type": "MouseMove",
++    "pos": [60.0, 60.0]
++  },
++  {
++    "type": "MouseDown",
++    "pos": [60.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseUp",
++    "pos": [60.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseDown",
++    "pos": [60.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseMove",
++    "pos": [150.0, 150.0]
++  },
++  {
++    "type": "Wait"
++  },
++
++
++  {
++    "type": "MouseUp",
++    "pos": [150.0, 150.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseDown",
++    "pos": [150.0, 150.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseMove",
++    "pos": [205.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseUp",
++    "pos": [205.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseDown",
++    "pos": [205.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseMove",
++    "pos": [225.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseUp",
++    "pos": [225.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseDown",
++    "pos": [225.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseMove",
++    "pos": [250.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  },
++
++  {
++    "type": "MouseUp",
++    "pos": [250.0, 60.0],
++    "btn": "Left"
++  },
++  {
++    "type": "Wait"
++  }
++]
+diff --git a/tests/tests/swfs/avm1/drag_drop_setmask/output.txt b/tests/tests/swfs/avm1/drag_drop_setmask/output.txt
+new file mode 100644
+index 000000000..906fb6a05
+--- /dev/null
++++ b/tests/tests/swfs/avm1/drag_drop_setmask/output.txt
+@@ -0,0 +1,10 @@
++dragging start
++dragging done: /drop1
++dragging start
++dragging done: 
++dragging start
++dragging done: /drop2
++dragging start
++dragging done: /drop2/drop3
++dragging start
++dragging done: /drop2
+diff --git a/tests/tests/swfs/avm1/drag_drop_setmask/test.as b/tests/tests/swfs/avm1/drag_drop_setmask/test.as
+new file mode 100644
+index 000000000..4e484025d
+--- /dev/null
++++ b/tests/tests/swfs/avm1/drag_drop_setmask/test.as
+@@ -0,0 +1,12 @@
++// FlashNX #162: a clip that masks another one through setMask is never
++// a drop target. The cover sits above every target (and above the
++// dragged clip), masks drop1 only, and must not change any _droptarget.
++this.createEmptyMovieClip("cover", 50);
++cover.beginFill(255, 100);
++cover.moveTo(0, 0);
++cover.lineTo(550, 0);
++cover.lineTo(550, 400);
++cover.lineTo(0, 400);
++cover.lineTo(0, 0);
++cover.endFill();
++drop1.setMask(cover);
+diff --git a/tests/tests/swfs/avm1/drag_drop_setmask/test.swf b/tests/tests/swfs/avm1/drag_drop_setmask/test.swf
+new file mode 100644
+index 000000000..35501899f
+Binary files /dev/null and b/tests/tests/swfs/avm1/drag_drop_setmask/test.swf differ
+diff --git a/tests/tests/swfs/avm1/drag_drop_setmask/test.toml b/tests/tests/swfs/avm1/drag_drop_setmask/test.toml
+new file mode 100644
+index 000000000..c5f8797f7
+--- /dev/null
++++ b/tests/tests/swfs/avm1/drag_drop_setmask/test.toml
+@@ -0,0 +1 @@
++num_frames = 14
+diff --git a/tests/tests/swfs/avm1/loadmovie_interval_after_unload/clip1.swf b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/clip1.swf
+new file mode 100644
+index 000000000..de159cd8b
+Binary files /dev/null and b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/clip1.swf differ
+diff --git a/tests/tests/swfs/avm1/loadmovie_interval_after_unload/clip2.swf b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/clip2.swf
+new file mode 100644
+index 000000000..4dd6638f8
+Binary files /dev/null and b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/clip2.swf differ
+diff --git a/tests/tests/swfs/avm1/loadmovie_interval_after_unload/output.txt b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/output.txt
+new file mode 100644
+index 000000000..b31718713
+--- /dev/null
++++ b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/output.txt
+@@ -0,0 +1,6 @@
++Loading clip1.swf
++Set exampleVariable
++clip1 is in: example value
++Loading clip2.swf
++First interval after loadMovie: undefined
++Get exampleVariable: undefined
+diff --git a/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.as b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.as
+new file mode 100644
+index 000000000..d2176ee54
+--- /dev/null
++++ b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.as
+@@ -0,0 +1,23 @@
++// FlashNX #162: loadMovie empties its target before the timers of the
++// same tick run. Curiously Strong All Night Long loads a cut scene from
++// an onEnterFrame and polls the clip with a 10 ms interval: that first
++// poll must not see the previous movie's variables any more.
++var c = createEmptyMovieClip("c", 1);
++var step = 0;
++trace("Loading clip1.swf");
++c.loadMovie("clip1.swf");
++onEnterFrame = function()
++{
++   if(step == 0 && c.exampleVariable != undefined)
++   {
++      step = 1;
++      trace("clip1 is in: " + c.exampleVariable);
++      trace("Loading clip2.swf");
++      c.loadMovie("clip2.swf");
++      _root.iid = setInterval(function()
++      {
++         trace("First interval after loadMovie: " + c.exampleVariable);
++         clearInterval(_root.iid);
++      },10);
++   }
++};
+diff --git a/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.swf b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.swf
+new file mode 100644
+index 000000000..8c43b51e0
+Binary files /dev/null and b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.swf differ
+diff --git a/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.toml b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.toml
+new file mode 100644
+index 000000000..0d5c2c67f
+--- /dev/null
++++ b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.toml
+@@ -0,0 +1 @@
++num_ticks = 10
 diff --git a/tests/tests/swfs/avm2/getter_different_namespace_setter/test.toml b/tests/tests/swfs/avm2/getter_different_namespace_setter/test.toml
 index b010ec115..62d6148dd 100644
 --- a/tests/tests/swfs/avm2/getter_different_namespace_setter/test.toml

@@ -2260,6 +2260,14 @@ pub extern "C" fn ruffle_init() -> c_int {
     if !mask_fixes {
         log(b"masks: maskfix.off present -> upstream mask drawing and picking\n\0");
     }
+    // `sdmc:/switch/FlashNX/loadunload.off`: an AVM1 loadMovie empties its
+    // target clip only when FlashNX polls the load after the tick, as before
+    // #162 (a timer of the same tick then still sees the previous movie).
+    let early_unload = !backend::render::marker_present("loadunload.off");
+    ruffle_core::loader::set_flashnx_early_unload(early_unload);
+    if !early_unload {
+        log(b"loader: loadunload.off present -> AVM1 targets emptied after the tick\n\0");
+    }
     // `sdmc:/switch/FlashNX/gcsmall.off`: the collector sleeps 0.5x the live
     // heap whatever its size, as upstream (`set_gc_small_pacing` in our Ruffle).
     let gc_small = !backend::render::marker_present("gcsmall.off");
