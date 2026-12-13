@@ -1412,6 +1412,35 @@ getColorBoundsRect), and the loop was 4.6 % of its slow frames in the Super
 Mario World mode. Full Ruffle suite unchanged (4074 passed, the two known
 failures).
 
+**`core/src/display_object/bitmap.rs`: a bitmap the timeline places with no
+BitmapData class keeps its image (2026-12-13).**
+
+A bitmap character placed by the timeline of an AS3 movie gets its
+`bitmapData` in `Bitmap::post_instantiation`, which runs the BitmapData class
+with (1, 1), as Flash does for a linked subclass, whose constructor then loads
+the symbol's pixels. With no subclass linked, that ran the plain constructor:
+a blank 1x1 BitmapData, opaque white, and nothing on screen. Flash Player
+gives such a bitmap the symbol's size and pixels, as Shumway does
+(`Bitmap.applySymbol`, `constructClassFromSymbol` with BitmapData). Flash Pro
+exports an unlinked bitmap as a shape with a bitmap fill, so this takes a Flex
+`[Embed]` of a SWF symbol: none of the 4687 SWFs of Ruffle's suite has one,
+Super Mario Bros. Crossover has 45 (its sprite sheets and animated
+backgrounds). The game tiles each animated background by
+`masterBmdClean.width * 2`: 2 px instead of 4096 for Super Mario Land 2's, so
+the title screen built clips until the 60 s limit whenever that skin was drawn
+for it (1 launch in 15: "LOADING 125/126", then a half-drawn title), and 1-4
+in the Super Mario World skin kept 647 clips that swap their bitmaps every
+280 ms (140 ms frames). All those backgrounds were blank. Such a bitmap now
+takes the symbol's shared pixels (`SharedPixels`, what a linked subclass
+gets), unless a Bitmap subclass's constructor set its own; a log line says so
+the first time. Tests `avm2/flashnx_bitmap_timeline_unlinked` (Ruffle's
+`bitmap_timeline` SWF with the bitmap's SymbolClass entry removed and a frame
+script compiled with FFDec) and `avm2/flashnx_bitmap_timeline_linked` (the
+same script, link kept); expected output written from the rule and Shumway,
+not measured on Flash Player 32. SMBC's bitmaps take about 100 MB more after
+its first collection (343 -> 444 MB): the backgrounds it now really draws.
+Full Ruffle suite: 4076 passed, the two known failures.
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX

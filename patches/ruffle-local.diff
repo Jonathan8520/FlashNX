@@ -13472,6 +13472,72 @@ index 56277523b..45db02987 100644
      }
  
      fn render_self(self, context: &mut RenderContext<'_, 'gc>) {
+diff --git a/core/src/display_object/bitmap.rs b/core/src/display_object/bitmap.rs
+index b51c62fd0..de233da8c 100644
+--- a/core/src/display_object/bitmap.rs
++++ b/core/src/display_object/bitmap.rs
+@@ -7,6 +7,7 @@ use crate::avm2::{
+     StageObject as Avm2StageObject,
+ };
+ use crate::bitmap::bitmap_data::BitmapData;
++use crate::character::Character;
+ use crate::context::{RenderContext, UpdateContext};
+ use crate::display_object::{BoundsMode, DisplayObjectBase, DisplayObjectPtr, DisplayObjectWeak};
+ use crate::prelude::*;
+@@ -351,6 +352,53 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
+ 
+                 self.set_avm2_object(activation.gc(), Some(bitmap_obj));
+ 
++                // FlashNX: with no BitmapData subclass linked to the symbol, the
++                // timeline's bitmap still shows the symbol, as in Flash Player
++                // (and Shumway's `Bitmap.applySymbol`): `bitmapData` has its
++                // size and pixels. The plain BitmapData constructor below only
++                // loads them for a linked subclass, so it made a blank 1x1 one.
++                // Super Mario Bros. Crossover tiles its animated backgrounds by
++                // the width of such bitmaps: 2 px steps instead of 4096 made
++                // thousands of clips (60 s on the title screen, 140 ms frames in
++                // 1-4), and those backgrounds stayed blank. What a linked
++                // subclass gets is used here too: the symbol's shared pixels
++                // (`SharedPixels`), not the copy `Bitmap::new` decoded.
++                // Unless a Bitmap subclass's constructor set its own.
++                if self.avm2_bitmapdata_class().is_none() {
++                    if self.bitmap_data().object2().is_none() {
++                        let character = activation
++                            .context
++                            .library
++                            .library_for_movie(self.movie())
++                            .and_then(|library| library.character_by_id(self.id()));
++                        let bitmap_data = match character {
++                            Some(Character::Bitmap(bitmap)) => {
++                                BitmapData::new_with_shared_pixels(mc, bitmap.shared_pixels())
++                            }
++                            _ => self.bitmap_data(),
++                        };
++                        // Once per session: which games take this path.
++                        static LOGGED: std::sync::atomic::AtomicBool =
++                            std::sync::atomic::AtomicBool::new(false);
++                        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
++                            tracing::info!(
++                                "timeline bitmap {} ({}x{}) has no BitmapData class: it keeps its image",
++                                self.id(),
++                                bitmap_data.width(),
++                                bitmap_data.height()
++                            );
++                        }
++                        Avm2BitmapDataObject::from_bitmap_data_and_class(
++                            activation.gc(),
++                            bitmap_data,
++                            bitmapdata_cls,
++                        );
++                        self.set_bitmap_data(activation.context, bitmap_data);
++                    }
++                    self.on_construction_complete(activation.context);
++                    return;
++                }
++
+                 // Use a dummy BitmapData when calling the constructor on the user subclass
+                 // - the constructor should see an invalid BitmapData before calling 'super',
+                 // even if it's linked to an image.
 diff --git a/core/src/display_object/container.rs b/core/src/display_object/container.rs
 index 61b8459b8..88fa7bc9d 100644
 --- a/core/src/display_object/container.rs
@@ -19408,6 +19474,184 @@ index 000000000..0d5c2c67f
 +++ b/tests/tests/swfs/avm1/loadmovie_interval_after_unload/test.toml
 @@ -0,0 +1 @@
 +num_ticks = 10
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/MainTimeline.as b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/MainTimeline.as
+new file mode 100644
+index 000000000..8e45a0e8b
+--- /dev/null
++++ b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/MainTimeline.as
+@@ -0,0 +1,57 @@
++package test_fla
++{
++   import adobe.utils.*;
++   import flash.accessibility.*;
++   import flash.desktop.*;
++   import flash.display.*;
++   import flash.errors.*;
++   import flash.events.*;
++   import flash.external.*;
++   import flash.filters.*;
++   import flash.geom.*;
++   import flash.globalization.*;
++   import flash.media.*;
++   import flash.net.*;
++   import flash.net.drm.*;
++   import flash.printing.*;
++   import flash.profiler.*;
++   import flash.sampler.*;
++   import flash.sensors.*;
++   import flash.system.*;
++   import flash.text.*;
++   import flash.text.engine.*;
++   import flash.text.ime.*;
++   import flash.ui.*;
++   import flash.utils.*;
++   import flash.xml.*;
++   
++   [SWF(width="550", height="400", backgroundColor="#ffffff", frameRate="24")]
++   public dynamic class MainTimeline extends MovieClip
++   {
++      
++      public var this_bitmap:*;
++      
++      public function MainTimeline()
++      {
++         super();
++         addFrameScript(0,this.frame1);
++      }
++      
++      internal function frame1() : *
++      {
++         this.this_bitmap = this.getChildAt(0);
++         trace("bitmap: " + this.this_bitmap);
++         var bd:* = this.this_bitmap.bitmapData;
++         trace("bitmapData: " + bd);
++         trace("bitmapData size: " + bd.width + "x" + bd.height);
++         trace("bitmap size: " + this.this_bitmap.width + "x" + this.this_bitmap.height);
++         trace("pixel 0,0: " + bd.getPixel32(0,0).toString(16));
++         trace("pixel 11,5: " + bd.getPixel32(11,5).toString(16));
++         trace("pixel 31,23: " + bd.getPixel32(31,23).toString(16));
++         var c:* = bd.clone();
++         trace("clone size: " + c.width + "x" + c.height + ", pixel 11,5: " + c.getPixel32(11,5).toString(16));
++         trace("same object on second read: " + (this.this_bitmap.bitmapData === bd));
++      }
++   }
++}
++
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/output.txt b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/output.txt
+new file mode 100644
+index 000000000..3f44fb429
+--- /dev/null
++++ b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/output.txt
+@@ -0,0 +1,9 @@
++bitmap: [object Bitmap]
++bitmapData: [object TestBitmapData]
++bitmapData size: 32x24
++bitmap size: 32x24
++pixel 0,0: ffffffff
++pixel 11,5: ff000000
++pixel 31,23: ffffffff
++clone size: 32x24, pixel 11,5: ff000000
++same object on second read: true
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/test.swf b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/test.swf
+new file mode 100644
+index 000000000..4e2ff43da
+Binary files /dev/null and b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/test.swf differ
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/test.toml b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/test.toml
+new file mode 100644
+index 000000000..dbee897f5
+--- /dev/null
++++ b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_linked/test.toml
+@@ -0,0 +1 @@
++num_frames = 1
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/MainTimeline.as b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/MainTimeline.as
+new file mode 100644
+index 000000000..8e45a0e8b
+--- /dev/null
++++ b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/MainTimeline.as
+@@ -0,0 +1,57 @@
++package test_fla
++{
++   import adobe.utils.*;
++   import flash.accessibility.*;
++   import flash.desktop.*;
++   import flash.display.*;
++   import flash.errors.*;
++   import flash.events.*;
++   import flash.external.*;
++   import flash.filters.*;
++   import flash.geom.*;
++   import flash.globalization.*;
++   import flash.media.*;
++   import flash.net.*;
++   import flash.net.drm.*;
++   import flash.printing.*;
++   import flash.profiler.*;
++   import flash.sampler.*;
++   import flash.sensors.*;
++   import flash.system.*;
++   import flash.text.*;
++   import flash.text.engine.*;
++   import flash.text.ime.*;
++   import flash.ui.*;
++   import flash.utils.*;
++   import flash.xml.*;
++   
++   [SWF(width="550", height="400", backgroundColor="#ffffff", frameRate="24")]
++   public dynamic class MainTimeline extends MovieClip
++   {
++      
++      public var this_bitmap:*;
++      
++      public function MainTimeline()
++      {
++         super();
++         addFrameScript(0,this.frame1);
++      }
++      
++      internal function frame1() : *
++      {
++         this.this_bitmap = this.getChildAt(0);
++         trace("bitmap: " + this.this_bitmap);
++         var bd:* = this.this_bitmap.bitmapData;
++         trace("bitmapData: " + bd);
++         trace("bitmapData size: " + bd.width + "x" + bd.height);
++         trace("bitmap size: " + this.this_bitmap.width + "x" + this.this_bitmap.height);
++         trace("pixel 0,0: " + bd.getPixel32(0,0).toString(16));
++         trace("pixel 11,5: " + bd.getPixel32(11,5).toString(16));
++         trace("pixel 31,23: " + bd.getPixel32(31,23).toString(16));
++         var c:* = bd.clone();
++         trace("clone size: " + c.width + "x" + c.height + ", pixel 11,5: " + c.getPixel32(11,5).toString(16));
++         trace("same object on second read: " + (this.this_bitmap.bitmapData === bd));
++      }
++   }
++}
++
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/output.txt b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/output.txt
+new file mode 100644
+index 000000000..626eab860
+--- /dev/null
++++ b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/output.txt
+@@ -0,0 +1,9 @@
++bitmap: [object Bitmap]
++bitmapData: [object BitmapData]
++bitmapData size: 32x24
++bitmap size: 32x24
++pixel 0,0: ffffffff
++pixel 11,5: ff000000
++pixel 31,23: ffffffff
++clone size: 32x24, pixel 11,5: ff000000
++same object on second read: true
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/test.swf b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/test.swf
+new file mode 100644
+index 000000000..2f3c9ce0f
+Binary files /dev/null and b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/test.swf differ
+diff --git a/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/test.toml b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/test.toml
+new file mode 100644
+index 000000000..dbee897f5
+--- /dev/null
++++ b/tests/tests/swfs/avm2/flashnx_bitmap_timeline_unlinked/test.toml
+@@ -0,0 +1 @@
++num_frames = 1
 diff --git a/tests/tests/swfs/avm2/getter_different_namespace_setter/test.toml b/tests/tests/swfs/avm2/getter_different_namespace_setter/test.toml
 index b010ec115..62d6148dd 100644
 --- a/tests/tests/swfs/avm2/getter_different_namespace_setter/test.toml
