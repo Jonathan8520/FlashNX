@@ -639,10 +639,21 @@ pub fn burst_begin(elapsed: core::time::Duration) {
 /// would otherwise write two lines a frame. The summary counts them all.
 const BURST_LOGGED: u64 = 20;
 
+/// A raised frame that ends this soon after the previous one is not a lone
+/// load: AUTO keeps it in its window (`burst_end`).
+const BURST_REPEAT_S: u64 = 2;
+/// Tick the last raised frame ended on (0: none in this game).
+static LAST_BURST_END: AtomicU64 = AtomicU64::new(0);
+
 /// End of a host frame, before `sample`: back to the stock clock if the frame
-/// was raised, and the long frame is left out of AUTO's window. It was a level
+/// was raised. A lone long frame is left out of AUTO's window: it was a level
 /// being built or a file being read, not the game's steady pace, and the raise
-/// has already paid for it.
+/// has already paid for it. A raised frame that follows another within
+/// `BURST_REPEAT_S` stays in the window, as any frame: emptying it every time
+/// left a game whose frames all take over 150 ms (or one every half second)
+/// with no window to judge, so AUTO never raised it for good and each frame
+/// ran its first 150 ms at 1020 MHz. A boost is a floor over the load
+/// tracking, not a reset of it (Android's touch boost, Linux's iowait boost).
 pub fn burst_end() {
     BURST_TRIED.store(false, Ordering::Relaxed);
     let long_us = LONG_SCRIPT_US.swap(0, Ordering::Relaxed);
@@ -664,12 +675,17 @@ pub fn burst_end() {
     }
     let took_us = self::now().saturating_sub(now) * 1_000_000 / freq();
     g.close_high(now);
-    g.win = Window::EMPTY;
+    let prev = LAST_BURST_END.swap(now, Ordering::Relaxed);
+    let repeated = prev != 0 && now.saturating_sub(prev) < BURST_REPEAT_S * freq();
+    if !repeated {
+        g.win = Window::EMPTY;
+    }
     if BURSTS.load(Ordering::Relaxed) <= BURST_LOGGED {
         log(&std::format!(
-            "clocks: auto BURST down after {} ms raised, took={}us\n",
+            "clocks: auto BURST down after {} ms raised, took={}us{}\n",
             now.saturating_sub(BURST_T0.load(Ordering::Relaxed)) * 1000 / freq(),
             took_us,
+            if repeated { ", another one under 2 s ago: kept in AUTO's window" } else { "" },
         ));
     }
 }
@@ -716,6 +732,7 @@ pub fn begin_game() {
     BURST_TRIED.store(false, Ordering::Relaxed);
     BURST_REFUSED_UNTIL.store(0, Ordering::Relaxed);
     BURSTS.store(0, Ordering::Relaxed);
+    LAST_BURST_END.store(0, Ordering::Relaxed);
     LONG_SCRIPT_US.store(0, Ordering::Relaxed);
     LONG_LOGGED.store(0, Ordering::Relaxed);
 }
