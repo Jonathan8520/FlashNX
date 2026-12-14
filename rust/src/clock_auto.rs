@@ -128,6 +128,10 @@ const TEMP_EVERY_S: u64 = 5;
 /// A `clocks: auto state` line every this many windows (5 s): what the
 /// decisions were made on, so the thresholds can be checked against a log.
 const STATE_EVERY: u32 = 10;
+/// The movie's frame rate changing by this factor or more is a new scene
+/// (`Gov::new_scene`): Papa Louie 3 asks for 200 frames a second on the
+/// screen that loads a level, then 30 in the level.
+const RATE_CHANGE: f64 = 1.5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -207,6 +211,8 @@ struct Gov {
     summarized: bool,
     /// Windows judged, for the periodic state line.
     windows: u32,
+    /// The movie's frame rate at the last sample (0 before the first).
+    rate: f64,
 }
 
 static GOV: Mutex<Gov> = Mutex::new(Gov {
@@ -244,6 +250,7 @@ static GOV: Mutex<Gov> = Mutex::new(Gov {
     earlies: 0,
     summarized: false,
     windows: 0,
+    rate: 0.0,
 });
 
 fn now() -> u64 {
@@ -331,6 +338,41 @@ impl Gov {
         log(&std::format!(
             "clocks: auto raise dropped by the battery veto, next try in {} s\n",
             REFUSED_RETRY_S,
+        ));
+    }
+
+    /// The movie asked for another frame rate (`RATE_CHANGE`): what AUTO
+    /// learnt was the other scene's. A REJECT's wait is forgotten, and a probe
+    /// in progress ends without a verdict (its stock numbers were the other
+    /// scene's) back at stock; the new scene is then judged as any other, two
+    /// windows behind before a raise. Papa Louie 3's level-loading screen runs
+    /// at 200 frames a second, where the speed says little: a raise tried
+    /// there was rejected (0.05 -> 0.06, though each frame went from 82 to
+    /// 32 ms), and in 1 game out of 9 its wait then held the level that
+    /// followed at 1020 MHz for 60 s, at half speed. `STALE_SPEED` only
+    /// sees a scene that got heavier at the same rate.
+    fn new_scene(&mut self, now: u64, from: f64, to: f64) {
+        self.win = Window::EMPTY;
+        let waiting = now < self.retry_at;
+        self.retry_at = 0;
+        self.reject_speed = 0.0;
+        let probing = self.phase == Phase::Probe;
+        match self.phase {
+            Phase::Probe => self.lower(now),
+            Phase::Low => {
+                self.behind = 0;
+                self.speed_sum = 0.0;
+                self.pace_sum = 0.0;
+                self.work_sum = 0.0;
+            }
+            _ => {}
+        }
+        log(&std::format!(
+            "clocks: auto the movie went from {:.0} to {:.0} frames a second: a new scene{}{}\n",
+            from,
+            to,
+            if waiting { ", the wait of the last REJECT is over" } else { "" },
+            if probing { ", the probe ends without a verdict" } else { "" },
         ));
     }
 
@@ -710,6 +752,7 @@ pub fn begin_game() {
     end_game();
     let Ok(mut g) = GOV.lock() else { return };
     g.summarized = false;
+    g.rate = 0.0;
     g.win = Window::EMPTY;
     g.quiet_needed = DOWN_WINDOWS;
     g.last_down = 0;
@@ -795,6 +838,11 @@ pub fn sample(t1: u64, tick_dt: u64, render_dt: u64, nominal_fps: f64) {
     if !(nominal_fps.is_finite() && nominal_fps >= 1.0) {
         g.win = Window::EMPTY;
         return;
+    }
+    let prev_rate = g.rate;
+    g.rate = nominal_fps;
+    if prev_rate > 0.0 && (nominal_fps / prev_rate >= RATE_CHANGE || prev_rate / nominal_fps >= RATE_CHANGE) {
+        g.new_scene(t1, prev_rate, nominal_fps);
     }
     let (frames_run, _, _, _) = ruffle_core::flashnx_gc_probe();
     let acc = ruffle_core::flashnx_frame_accumulator_us();
