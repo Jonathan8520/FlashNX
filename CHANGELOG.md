@@ -2,7 +2,9 @@
 
 Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://github.com/ruffle-rs/ruffle).
 
-## Unreleased
+## v2.1.3 (2026-12-14)
+
+Super Mario Bros. Crossover, Orange Roulette, Curiously Strong All Night Long and Reva's Adventure EX no longer stop part-way, the screen filters no longer darken the picture, and games move more evenly on screen.
 
 ### Changed
 
