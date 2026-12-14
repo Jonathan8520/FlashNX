@@ -3835,6 +3835,13 @@ pub struct SwitchRenderBackend {
     /// The same inside a BitmapData.draw or a cached render (#140, #141).
     /// `blendnest.off` turns that off alone, to compare.
     blend_nest_on: bool,
+    /// Multiply/Difference/Overlay... inside a BitmapData.draw or a cached
+    /// render blend for real (#90). `blendcxnest.off` draws them Normal, as
+    /// before, to compare.
+    blend_cx_nest_on: bool,
+    /// Complex blends drawn inside an offscreen render this game, for the
+    /// log's line at the first one (the games the #90 path touches).
+    cx_nest_count: u32,
     /// Shapes are tessellated at the scale they are drawn at, so strokes keep
     /// at least one screen pixel (#137). `strokescale.off` tessellates every
     /// shape at 1, as before, to compare.
@@ -8115,6 +8122,9 @@ impl SwitchRenderBackend {
         if marker_present("blendnest.off") {
             log(b"blend: blendnest.off present -> blends inside a draw() go over the whole bitmap\n\0");
         }
+        if marker_present("blendcxnest.off") {
+            log(b"blend: blendcxnest.off present -> multiply/difference/... inside a draw() are drawn Normal\n\0");
+        }
         if marker_present("pausefreeze.off") {
             log(b"pause: pausefreeze.off present -> the pause draws the game again every frame\n\0");
         }
@@ -8401,6 +8411,8 @@ impl SwitchRenderBackend {
             offscreen_target_tex: None,
             blend_rect_on: !marker_present("blendrect.off"),
             blend_nest_on: !marker_present("blendnest.off"),
+            blend_cx_nest_on: !marker_present("blendcxnest.off"),
+            cx_nest_count: 0,
             stroke_scale_on: !marker_present("strokescale.off"),
             offscreen_clear_rect: None,
             pause_freeze_on: !marker_present("pausefreeze.off"),
@@ -18769,9 +18781,8 @@ impl CommandHandler for SwitchRenderBackend {
         // m, ct, "add")`). It renders the group into a pooled temp, then
         // RE-ATTACHES the enclosing offscreen target (the temp render detaches
         // our shared FBO's colour attachment) and composites with the matching
-        // GL blend state. Complex blends still degrade when nested — they need a
-        // backdrop snapshot + a second offscreen target our single FBO can't
-        // provide (guarded just before the complex path below).
+        // GL blend state. Complex blends do the same since #90 (see the complex
+        // path below).
 
         // 0..=6 must match the u_blend_mode switch in COMPLEX_BLEND_FRAG.
         let complex_mode: i32 = match mode {
@@ -18902,11 +18913,21 @@ impl CommandHandler for SwitchRenderBackend {
         };
 
         // Complex blends snapshot the backdrop into one temp and the group into
-        // another, then composite both. Nested inside an offscreen render our
-        // single shared FBO can't juggle the extra targets without corrupting
-        // the enclosing target, so degrade to an inline (Normal) composite —
-        // rare, and only for Multiply/Overlay/etc., never the trivial path above.
-        if self.offscreen_dims.is_some() {
+        // another, then composite both.
+        //
+        // Inside an offscreen render too (a BitmapData.draw with a blendMode),
+        // like the trivial path above: the group's render detaches the
+        // enclosing target from our shared framebuffer, so it is attached
+        // again before the composite. Learn 2 Fly's pixel collision test
+        // (#90) draws the penguin in red into a small BitmapData, then the
+        // ground in white with "difference", and looks for the cyan where they
+        // overlap: drawn Normal, the white covered the red, the game never
+        // found the ground and the penguin stayed on the ramp.
+        // `blendcxnest.off` draws them Normal again, as before, to compare.
+        let outer_target = self.offscreen_target_tex;
+        let outer_msaa = self.offscreen_target_msaa;
+        let nested = self.offscreen_dims.is_some();
+        if nested && (outer_target.is_none() || !self.blend_cx_nest_on) {
             commands.execute(self);
             return;
         }
@@ -18915,11 +18936,27 @@ impl CommandHandler for SwitchRenderBackend {
         let _bt = PrimTimer::new(&BLEND_TICKS_CUR);
         BLEND_N_COMPLEX_CUR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (w, h) = self.current_target_dims();
-        let flip = if self.offscreen_dims.is_some() { 0.0 } else { 1.0 };
+        let flip = if nested { 0.0 } else { 1.0 };
+        if nested {
+            if self.cx_nest_count == 0 {
+                log_str(&std::format!(
+                    "blend: first {:?} inside a draw() or a cached render ({}x{}, msaa {})\n",
+                    mode,
+                    w,
+                    h,
+                    outer_msaa.is_some()
+                ));
+            }
+            self.cx_nest_count = self.cx_nest_count.saturating_add(1);
+        }
         // Only the group's own box (see "Blend boxes"): the backdrop copy, the
         // temp's clear and the composite all go over that box alone.
         let region = self.blend_region(&commands, w, h);
-        Self::note_blend_region(region, w, h);
+        if nested {
+            Self::note_blend_region_nested(region, w, h);
+        } else {
+            Self::note_blend_region(region, w, h);
+        }
         if let BlendRegion::Empty = region {
             return;
         }
@@ -18941,18 +18978,47 @@ impl CommandHandler for SwitchRenderBackend {
         //
         // Held to a box, the copy lands at the same place in `parent`, so the
         // composite samples it exactly as before. The screen counts rows from
-        // the bottom, the group's temp from the top.
+        // the bottom, the group's temp from the top, and an offscreen target
+        // from the top too.
         let scissor = match region {
             BlendRegion::Rect(x, y, rw, rh) => {
                 self.offscreen_clear_rect = Some((x, y, rw, rh));
-                Some((x, h as i32 - y - rh, rw, rh))
+                if nested {
+                    Some((x, y, rw, rh))
+                } else {
+                    Some((x, h as i32 - y - rh, rw, rh))
+                }
             }
             _ => None,
         };
-        self.copy_target_into(parent.texture, scissor, w, h);
+        match (nested, outer_msaa) {
+            // A multisampled enclosing render draws into its own framebuffer:
+            // resolve the backdrop from it, then keep it bound.
+            (true, Some(fbo)) => {
+                let r = scissor.unwrap_or((0, 0, w as i32, h as i32));
+                self.msaa_resolve_into(fbo, parent.texture, r, fbo);
+            }
+            _ => self.copy_target_into(parent.texture, scissor, w, h),
+        }
         let transparent = Color { r: 0, g: 0, b: 0, a: 0 };
         if self.render_commands_to_texture(current.texture, w, h, commands, Some(transparent)) {
             self.blend_window = self.blend_window.saturating_add(1);
+            // Nested: attach the enclosing target again (see the trivial path).
+            if let Some(outer) = outer_target.filter(|_| nested) {
+                unsafe {
+                    RT_BIND_CUR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    match outer_msaa {
+                        Some(fbo) => glBindFramebuffer(GL_FRAMEBUFFER, fbo),
+                        None => {
+                            glBindFramebuffer(GL_FRAMEBUFFER, self.offscreen_fbo);
+                            glFramebufferTexture2D(
+                                GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outer, 0,
+                            );
+                        }
+                    }
+                    glViewport(0, 0, w as GLsizei, h as GLsizei);
+                }
+            }
             // 7 falls through the shader's `return s;` = a plain Normal composite;
             // 8 paints the group's alpha in red (see the flags above).
             // 7 falls through the shader's `return s;` = a plain Normal composite.
@@ -18966,6 +19032,20 @@ impl CommandHandler for SwitchRenderBackend {
             self.composite_complex_to_current(parent.texture, current.texture, w, h, m, flip);
             if scissor.is_some() {
                 unsafe { glDisable(GL_SCISSOR_TEST) };
+            }
+            // Nested: the composite left the main pass's blend. Put back the
+            // offscreen accumulation (set by `render_commands_to_texture`) for
+            // the enclosing render's remaining draws.
+            if nested {
+                unsafe {
+                    glEnable(GL_BLEND);
+                    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+                    glBlendFuncSeparate(
+                        GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                        GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
+                    );
+                }
+                self.gl_state.invalidate();
             }
         }
         self.filter_tex_pool.release(parent);
