@@ -2613,6 +2613,7 @@ fn ensure_swf_loaded() -> Option<(std::vec::Vec<u8>, std::string::String)> {
         .map(|s| s.trim().to_string())
         .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
         .unwrap_or_else(|| std::format!("http://flashforswitch.local/{}", basename));
+    let url = local_address_for_site_lock(url, &bytes);
     log_str(&std::format!("ruffle_init: movie base url = {}\n", url));
     let entry = (bytes, url);
     // Skip the restart cache for very large SWFs. The cache holds a SECOND full
@@ -2638,6 +2639,50 @@ fn ensure_swf_loaded() -> Option<(std::vec::Vec<u8>, std::string::String)> {
         ));
     }
     Some(entry)
+}
+
+/// Games whose site lock also lets them run from the disk, known by their exact
+/// file: (size on the card, uncompressed size declared in the SWF header).
+///
+/// Such a lock reads the movie's address (`_url`) and goes on only when it
+/// starts with `file`, contains `localhost` or names the game's own site. The
+/// Flash projector gives a game opened from the disk a `file:///` address, so
+/// the lock passes there; our synthetic `http://flashforswitch.local/` address
+/// does not, and neither does the page address ruffle.rs/demo gives a dropped
+/// file. For these games only, `?localhost` goes on the end of the address:
+/// the lock sees a local game, as in Flash, and nothing else moves, since Flash
+/// and Ruffle leave the query out of a SharedObject's path (the saves stay
+/// where they were) and out of relative loads (the navigator compares host and
+/// path). Judged on Flash Player 32 (debug projector) with the game's own
+/// check: served from `http://127.0.0.1` the stage never ends; from the disk,
+/// or with `?localhost` on that same address, it ends.
+const LOCAL_SITE_LOCKS: &[(usize, u32)] = &[
+    // Reva's Adventure EX (EX.swf, #84): stage 9 ends only when `_url` starts
+    // with "file", contains "localhost" or "www.mhhf.com". The check runs on
+    // the one frame after the third boxer falls; failed, the stage never ends.
+    // A later stage, on the same test, stops the game on a screen whose only
+    // button goes back to the title (where the game also sends copies hosted
+    // on the 17yy portal).
+    (17_628_685, 28_435_282),
+];
+
+/// `url` with `?localhost` for a game of `LOCAL_SITE_LOCKS` that runs under the
+/// synthetic address (no `.base`); `url` untouched for every other movie.
+fn local_address_for_site_lock(url: std::string::String, swf: &[u8]) -> std::string::String {
+    if !url.starts_with("http://flashforswitch.local/") {
+        return url;
+    }
+    let Some(declared) = swf.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else {
+        return url;
+    };
+    if LOCAL_SITE_LOCKS
+        .iter()
+        .any(|&(size, full)| swf.len() == size && declared == full)
+    {
+        log_str("ruffle_init: this game's site lock accepts a local game: address marked localhost\n");
+        return url + "?localhost";
+    }
+    url
 }
 
 /// Some Chinese game-portal SWFs are a tiny AS3 shell whose only job is to
