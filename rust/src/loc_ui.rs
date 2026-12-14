@@ -726,6 +726,17 @@ pub struct Ui {
     pub upd_done_manual: &'static str,
     /// Its answer that starts FlashNX again (not the pause's "restart the game").
     pub upd_restart: &'static str,
+    /// About: the row of FlashNX's own icon on the HOME Menu (its NSP tile).
+    pub tile_row: &'static str,
+    /// Its value while that icon is not installed.
+    pub tile_absent: &'static str,
+    /// The A hint on that row when the icon shows an older version.
+    pub tile_update: &'static str,
+    /// The note under the rows while the cursor is on that row.
+    pub tile_help: &'static str,
+    /// The toast once that icon shows this version again (the row's A, or the
+    /// first start after an update).
+    pub tile_updated: &'static str,
 }
 
 const EN: Ui = Ui {
@@ -1130,6 +1141,11 @@ const EN: Ui = Ui {
     upd_done_restart: "Restart FlashNX to use the new version.",
     upd_done_manual: "Quit FlashNX and start it again to use the new version.",
     upd_restart: "Restart",
+    tile_row: "HOME Menu icon",
+    tile_absent: "Not installed",
+    tile_update: "Update",
+    tile_help: "Starts FlashNX from the HOME Menu, without the Homebrew Menu. An update of FlashNX updates the icon too, and A here puts it back at the current version.",
+    tile_updated: "HOME Menu icon updated",
 };
 
 const FR: Ui = Ui {
@@ -1534,6 +1550,11 @@ const FR: Ui = Ui {
     upd_done_restart: "Redémarre FlashNX pour utiliser la nouvelle version.",
     upd_done_manual: "Quitte FlashNX et relance-le pour utiliser la nouvelle version.",
     upd_restart: "Redémarrer",
+    tile_row: "Icône du menu HOME",
+    tile_absent: "Pas installée",
+    tile_update: "Mettre à jour",
+    tile_help: "Lance FlashNX depuis le menu HOME, sans passer par le menu des homebrews. Une mise à jour de FlashNX met aussi l'icône à jour, et A ici la remet à la version actuelle.",
+    tile_updated: "Icône du menu HOME mise à jour",
 };
 
 const ES: Ui = Ui {
@@ -1938,6 +1959,11 @@ const ES: Ui = Ui {
     upd_done_restart: "Reinicia FlashNX para usar la nueva versión.",
     upd_done_manual: "Sal de FlashNX y vuelve a abrirlo para usar la nueva versión.",
     upd_restart: "Reiniciar",
+    tile_row: "Icono del menú HOME",
+    tile_absent: "No instalado",
+    tile_update: "Actualizar",
+    tile_help: "Abre FlashNX desde el menú HOME, sin pasar por el menú de homebrew. Una actualización de FlashNX también actualiza el icono, y A aquí lo pone en la versión actual.",
+    tile_updated: "Icono del menú HOME actualizado",
 };
 
 const RU: Ui = Ui {
@@ -2342,6 +2368,11 @@ const RU: Ui = Ui {
     upd_done_restart: "Перезапусти FlashNX, чтобы пользоваться новой версией.",
     upd_done_manual: "Выйди из FlashNX и запусти его снова, чтобы пользоваться новой версией.",
     upd_restart: "Перезапустить",
+    tile_row: "Значок в меню HOME",
+    tile_absent: "Не установлен",
+    tile_update: "Обновить",
+    tile_help: "Запускает FlashNX из меню HOME, без меню homebrew. Обновление FlashNX обновляет и значок, а A здесь приводит его к текущей версии.",
+    tile_updated: "Значок в меню HOME обновлён",
 };
 
 const DE: Ui = Ui {
@@ -2746,6 +2777,11 @@ const DE: Ui = Ui {
     upd_done_restart: "Starte FlashNX neu, um die neue Version zu nutzen.",
     upd_done_manual: "Beende FlashNX und starte es neu, um die neue Version zu nutzen.",
     upd_restart: "Neu starten",
+    tile_row: "Symbol im HOME-Menü",
+    tile_absent: "Nicht installiert",
+    tile_update: "Aktualisieren",
+    tile_help: "Startet FlashNX aus dem HOME-Menü, ohne das Homebrew-Menü. Ein Update von FlashNX aktualisiert auch das Symbol, und A bringt es hier auf die aktuelle Version.",
+    tile_updated: "Symbol im HOME-Menü aktualisiert",
 };
 
 const IT: Ui = Ui {
@@ -3150,6 +3186,11 @@ const IT: Ui = Ui {
     upd_done_restart: "Riavvia FlashNX per usare la nuova versione.",
     upd_done_manual: "Esci da FlashNX e riavvialo per usare la nuova versione.",
     upd_restart: "Riavvia",
+    tile_row: "Icona nel menu HOME",
+    tile_absent: "Non installata",
+    tile_update: "Aggiorna",
+    tile_help: "Avvia FlashNX dal menu HOME, senza passare dal menu homebrew. Un aggiornamento di FlashNX aggiorna anche l'icona, e A qui la riporta alla versione attuale.",
+    tile_updated: "Icona nel menu HOME aggiornata",
 };
 
 const PT: Ui = Ui {
@@ -3554,6 +3595,11 @@ const PT: Ui = Ui {
     upd_done_restart: "Reinicie o FlashNX para usar a nova versão.",
     upd_done_manual: "Saia do FlashNX e abra-o de novo para usar a nova versão.",
     upd_restart: "Reiniciar",
+    tile_row: "Ícone no menu HOME",
+    tile_absent: "Não instalado",
+    tile_update: "Atualizar",
+    tile_help: "Abre o FlashNX pelo menu HOME, sem passar pelo menu de homebrew. Uma atualização do FlashNX também atualiza o ícone, e A aqui o coloca na versão atual.",
+    tile_updated: "Ícone no menu HOME atualizado",
 };
 
 const ZH: Ui = Ui {
@@ -3958,6 +4004,11 @@ const ZH: Ui = Ui {
     upd_done_restart: "重启 FlashNX 即可使用新版本。",
     upd_done_manual: "请退出 FlashNX 并重新启动以使用新版本。",
     upd_restart: "重启",
+    tile_row: "HOME 菜单图标",
+    tile_absent: "未安装",
+    tile_update: "更新",
+    tile_help: "从 HOME 菜单直接启动 FlashNX，无需经过自制程序菜单。更新 FlashNX 时图标也会一起更新，在这里按 A 可将其更新到当前版本。",
+    tile_updated: "HOME 菜单图标已更新",
 };
 
 const TR: Ui = Ui {
@@ -4362,6 +4413,11 @@ const TR: Ui = Ui {
     upd_done_restart: "Yeni sürümü kullanmak için FlashNX'i yeniden başlat.",
     upd_done_manual: "Yeni sürümü kullanmak için FlashNX'ten çık ve yeniden başlat.",
     upd_restart: "Yeniden başlat",
+    tile_row: "HOME menüsü simgesi",
+    tile_absent: "Yüklü değil",
+    tile_update: "Güncelle",
+    tile_help: "FlashNX'i Homebrew Menüsü'ne girmeden HOME menüsünden başlatır. FlashNX güncellemesi simgeyi de günceller, A ise burada onu güncel sürüme getirir.",
+    tile_updated: "HOME menüsü simgesi güncellendi",
 };
 
 pub fn ui() -> &'static Ui {

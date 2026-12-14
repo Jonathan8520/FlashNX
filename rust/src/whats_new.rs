@@ -88,6 +88,31 @@ static RELEASES: &[Release] = &[
         date: "2026-12-14",
         notes: &[
             Note {
+                kind: Kind::Added,
+                titles: [
+                    "HOME Menu icon from Settings",
+                    "L'icône du menu HOME dans les Réglages",
+                    "El icono del menú HOME en Ajustes",
+                    "Значок в меню HOME в настройках",
+                    "Das HOME-Menü-Symbol in den Einstellungen",
+                    "L'icona del menu HOME nelle Impostazioni",
+                    "O ícone do menu HOME nos Ajustes",
+                    "设置中的 HOME 菜单图标",
+                    "Ayarlar'da HOME menüsü simgesi",
+                ],
+                texts: [
+                    "Settings > About installs FlashNX's icon on the HOME Menu, or puts it back at the current version. An update of FlashNX now updates the icon too: its HOME Menu page kept the old number.",
+                    "Réglages > À propos installe l'icône de FlashNX sur le menu HOME, ou la remet à la version actuelle. Une mise à jour de FlashNX met maintenant l'icône à jour aussi : sa page du menu HOME gardait l'ancien numéro.",
+                    "Ajustes > Acerca de instala el icono de FlashNX en el menú HOME o lo pone en la versión actual. Ahora una actualización de FlashNX también actualiza el icono: su página del menú HOME seguía con el número anterior.",
+                    "Настройки > «О программе» устанавливает значок FlashNX в меню HOME или обновляет его до текущей версии. Теперь обновление FlashNX обновляет и значок: на его странице в меню HOME оставался старый номер.",
+                    "Einstellungen > Info installiert das FlashNX-Symbol im HOME-Menü oder bringt es auf die aktuelle Version. Ein Update von FlashNX aktualisiert jetzt auch das Symbol: Seine Seite im HOME-Menü zeigte noch die alte Nummer.",
+                    "Impostazioni > Informazioni installa l'icona di FlashNX nel menu HOME o la riporta alla versione attuale. Ora un aggiornamento di FlashNX aggiorna anche l'icona: la sua pagina nel menu HOME mostrava ancora il vecchio numero.",
+                    "Ajustes > Sobre instala o ícone do FlashNX no menu HOME ou o coloca na versão atual. Agora uma atualização do FlashNX também atualiza o ícone: a página dele no menu HOME mostrava o número antigo.",
+                    "设置 > 关于 可将 FlashNX 图标安装到 HOME 菜单，或更新到当前版本。现在更新 FlashNX 时也会一并更新图标，此前它在 HOME 菜单中的页面一直显示旧版本号。",
+                    "Ayarlar > Hakkında, FlashNX simgesini HOME menüsüne yükler ya da güncel sürüme getirir. Artık FlashNX güncellemesi simgeyi de güncelliyor: HOME menüsündeki sayfası eski numarayı gösteriyordu.",
+                ],
+            },
+            Note {
                 kind: Kind::Changed,
                 titles: [
                     "Steadier motion on screen",

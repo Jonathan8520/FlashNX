@@ -4,7 +4,11 @@ Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://
 
 ## v2.1.3 (2026-12-14)
 
-Super Mario Bros. Crossover, Orange Roulette, Curiously Strong All Night Long and Reva's Adventure EX no longer stop part-way, Learn 2 Fly's penguin slides again, the screen filters no longer darken the picture, and games move more evenly on screen.
+Super Mario Bros. Crossover, Orange Roulette, Curiously Strong All Night Long and Reva's Adventure EX no longer stop part-way, Learn 2 Fly's penguin slides again, the screen filters no longer darken the picture, games move more evenly on screen, and FlashNX's HOME Menu icon can be installed from Settings and now follows updates.
+
+### Added
+
+- **FlashNX's own HOME Menu icon, from Settings.** Settings > About has a row for the icon that starts FlashNX from the HOME Menu, with the whole memory, without going through the Homebrew Menu. It reads Not installed, Up to date, or, in gold, the version that installed the icon; A installs it, or puts it back at the running version. Until now only the warning shown when FlashNX starts from the Album offered it, and the icon's HOME Menu page kept the number of the version that installed it, whatever version it started since. Now the first start of a new version, however it came (its update in About, the Homebrew App Store, a copy by hand), puts the icon in again at that version when it showed an older one, and the HOME Menu page shows the new number at once. This works while FlashNX runs from that icon too. An icon made with another tool, such as Sphaira, is left as it is.
 
 ### Changed
 

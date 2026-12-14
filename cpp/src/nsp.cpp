@@ -864,6 +864,22 @@ Result push_application_record(u64 program_id, const void* records, size_t size)
     return rc;
 }
 
+/// `ns`'s InvalidateApplicationControlCache (command 404), which libnx does
+/// not wrap: forget the name, version and icon `ns` keeps for this title.
+///
+/// The HOME Menu reads a title's page from that cache. A tile removed and
+/// installed again under the same ID kept showing the old version there
+/// (1.9.0 after a 2.1.3 install, checked on the console) until the cache
+/// entry goes: the next read then comes from the new content.
+Result invalidate_control_cache(u64 program_id) {
+    Service srv;
+    Result rc = nsGetApplicationManagerInterface(&srv);
+    if (R_FAILED(rc)) return rc;
+    rc = serviceDispatchIn(&srv, 404, program_id);
+    serviceClose(&srv);
+    return rc;
+}
+
 /// Write one NCA into content storage, through a placeholder.
 ///
 /// The placeholder is the console's own staging area: content only becomes
@@ -1129,7 +1145,14 @@ extern "C" int nsp_install_tile(u64 program_id, const char* title, const char* s
 
     rc = nsInitialize();
     if (R_SUCCEEDED(rc)) {
+        // Before the record that makes the HOME Menu read the tile again, so
+        // it reads the new page, and after it too in case the old one was
+        // cached again in between. A failure here only leaves the old page.
+        const Result inval = invalidate_control_cache(program_id);
         rc = push_application_record(program_id, &record, sizeof(record));
+        const Result inval2 = invalidate_control_cache(program_id);
+        std::printf("nsp: control cache invalidated (0x%x, 0x%x)\n", inval, inval2);
+        std::fflush(stdout);
         nsExit();
     } else {
         std::snprintf(err, err_cap, "ns init 0x%x", rc);
@@ -1181,6 +1204,48 @@ extern "C" int nsp_tile_exists(u64 program_id) {
     }
     nsExit();
     return found;
+}
+
+/// The version an installed title shows on the HOME Menu (its NACP's
+/// `display_version`), into `out`. 1 when it was read.
+///
+/// A tile keeps the version of the FlashNX that installed it: the in-app
+/// update replaces the `.nro` the tile starts, never the tile itself. The
+/// Settings row compares the two. From the HOME Menu's cache first (~9 ms,
+/// the icon comes with it), from the title's content when the cache does not
+/// have it yet, right after an install.
+extern "C" int nsp_app_version(u64 program_id, char* out, u32 cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    if (R_FAILED(nsInitialize())) return 0;
+    int ok = 0;
+    NsApplicationControlData* ctl =
+        static_cast<NsApplicationControlData*>(std::malloc(sizeof(NsApplicationControlData)));
+    if (ctl) {
+        u64 size = 0;
+        Result rc = nsGetApplicationControlData(NsApplicationControlSource_CacheOnly, program_id, ctl,
+                                                sizeof(NsApplicationControlData), &size);
+        if (R_FAILED(rc)) {
+            rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, program_id, ctl,
+                                             sizeof(NsApplicationControlData), &size);
+        }
+        if (R_SUCCEEDED(rc)) {
+            std::snprintf(out, cap, "%.*s", (int)sizeof(ctl->nacp.display_version),
+                          ctl->nacp.display_version);
+            ok = 1;
+        }
+        std::free(ctl);
+    }
+    nsExit();
+    return ok;
+}
+
+/// The program ID this process runs as. FlashNX's own tile's when it was
+/// started from that tile; 0 when the kernel does not say.
+extern "C" u64 nsp_self_program_id(void) {
+    u64 id = 0;
+    if (R_FAILED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0))) return 0;
+    return id;
 }
 
 /// The program ID of an installed application whose name is `name` (any

@@ -5363,7 +5363,9 @@ fn input_inner(button: &str) -> bool {
                 "Left" | "StickLLeft" | "Right" | "StickLRight" if two => {
                     s.screen = Screen::AppletBlock { selection: answer_at(button, selection) }
                 }
-                "A" if two && selection == 0 => install_self_tile(&mut s),
+                "A" if two && selection == 0 => {
+                    install_self_tile(&mut s);
+                }
                 "A" | "B" | "Minus" | "Plus" => s.screen = Screen::Quit,
                 _ => {}
             }
@@ -5865,6 +5867,12 @@ extern "C" {
     /// The program ID of an installed application named `name`, or 0. Finds
     /// a FlashNX forwarder made with Sphaira, whose ID is not ours.
     fn nsp_find_app_named(name: *const core::ffi::c_char) -> u64;
+    /// The version an installed title shows on the HOME Menu, into `out`.
+    /// 1 when it was read.
+    fn nsp_app_version(program_id: u64, out: *mut core::ffi::c_char, cap: u32) -> core::ffi::c_int;
+    /// The program ID this process runs as: our own tile's when FlashNX was
+    /// started from it.
+    fn nsp_self_program_id() -> u64;
 }
 
 /// Top-level file names of `dir`, straight from one `readdir`.
@@ -10392,10 +10400,105 @@ fn flashnx_on_home_menu() -> bool {
     false
 }
 
-/// Install FlashNX's own tile, from `AppletBlock`. Records the outcome in
-/// `applet_tile` / `applet_install_err` for the page to show.
-fn install_self_tile(s: &mut State) {
-    let Some(id) = self_tile_id() else { return };
+/// FlashNX's own tile, as the Settings row shows it (About).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SelfTile {
+    /// Not installed (a forwarder made with another tool is not ours: its
+    /// version cannot be refreshed from here).
+    Absent,
+    /// Installed by this version of FlashNX.
+    Current,
+    /// Installed by another version, the one its HOME Menu page shows.
+    Old(std::string::String),
+}
+
+/// Read once, when the About page or a version's first start first asks
+/// (`refresh_tile_after_update`), then kept for the session, and read again
+/// after an install: nothing else installs or removes it while FlashNX runs.
+/// A few milliseconds
+/// (the console's title list, then one title's control data).
+static SELF_TILE: Mutex<Option<SelfTile>> = Mutex::new(None);
+
+pub(crate) fn self_tile_state() -> SelfTile {
+    if let Some(t) = SELF_TILE.lock().ok().and_then(|g| g.clone()) {
+        return t;
+    }
+    let state = match self_tile_id() {
+        Some(id) if unsafe { nsp_tile_exists(id) } == 1 => {
+            let mut buf = [0u8; 32];
+            let ok = unsafe { nsp_app_version(id, buf.as_mut_ptr() as *mut core::ffi::c_char, buf.len() as u32) };
+            let v = std::ffi::CStr::from_bytes_until_nul(&buf)
+                .ok()
+                .and_then(|c| c.to_str().ok())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            log(&std::format!("tile: FlashNX's own tile is installed, version '{}' (read {})\n", v, ok));
+            // Unreadable: taken as current rather than asking for an update
+            // that may not be needed.
+            if ok != 1 || v.is_empty() || v == crate::bugreport::APP_VERSION {
+                SelfTile::Current
+            } else {
+                SelfTile::Old(v)
+            }
+        }
+        _ => SelfTile::Absent,
+    };
+    if let Ok(mut g) = SELF_TILE.lock() {
+        *g = Some(state.clone());
+    }
+    state
+}
+
+/// True when FlashNX runs from its own tile right now.
+pub(crate) fn running_from_self_tile() -> bool {
+    let me = unsafe { nsp_self_program_id() };
+    me != 0 && self_tile_id() == Some(me)
+}
+
+/// A on the About page's tile row: install the tile, or put the installed one
+/// at this version. Says how it went in a toast.
+pub(crate) fn self_tile_row_a(s: &mut State) {
+    let state = self_tile_state();
+    if state == SelfTile::Current {
+        return;
+    }
+    log(&std::format!(
+        "tile: About row, {:?}, running from our own tile: {}\n",
+        state,
+        running_from_self_tile()
+    ));
+    put_self_tile(s, &state);
+}
+
+/// Install FlashNX's own tile again (`state` = what it was) and say how it
+/// went in a toast. Putting it in again while FlashNX runs from it works:
+/// tried on the console, the tile starts FlashNX as before.
+pub(crate) fn put_self_tile(s: &mut State, state: &SelfTile) {
+    let lc = crate::loc::s();
+    let rc = install_self_tile(s);
+    if let Ok(mut g) = SELF_TILE.lock() {
+        *g = None;
+    }
+    match rc {
+        1 if matches!(state, SelfTile::Old(_)) => {
+            set_toast(s, crate::loc_ui::ui().tile_updated.to_string(), TOAST_OK)
+        }
+        1 => set_toast(s, lc.shortcut_ok.to_string(), TOAST_OK),
+        2 => set_toast(s, lc.shortcut_err_patches.to_string(), TOAST_ERR),
+        _ => {
+            let reason = s.applet_install_err.clone().unwrap_or_default();
+            set_toast(s, std::format!("{} ({})", lc.shortcut_err, reason), TOAST_ERR);
+        }
+    }
+}
+
+/// Install FlashNX's own tile, from `AppletBlock` or the About page. Records
+/// the outcome in `applet_tile` / `applet_install_err` for the applet page to
+/// show, and returns `nsp_install_tile`'s answer: 1 installed, 2 refused for
+/// want of signature patches, 0 otherwise.
+fn install_self_tile(s: &mut State) -> core::ffi::c_int {
+    let Some(id) = self_tile_id() else { return 0 };
     // A config under this ID would turn the tile into some game's. None is ever
     // written for it, but a stale one costs nothing to rule out.
     let _ = std::fs::remove_file(tile_cfg_path(id));
@@ -10438,6 +10541,7 @@ fn install_self_tile(s: &mut State) {
         s.applet_install_err = Some(reason);
         crate::sfx::choose(crate::sfx::Sfx::Error);
     }
+    rc
 }
 
 /// Where a failed install leaves its reason, for reading back over FTP.

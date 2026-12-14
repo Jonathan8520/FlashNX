@@ -117,7 +117,7 @@ fn secs(n: u64) -> u64 {
 
 /// FlashNX's own `.nro`, `sdmc:/...`; None when it cannot be updated in place
 /// (not started from a file on the card, or a self-contained build).
-fn self_nro() -> Option<std::string::String> {
+pub(crate) fn self_nro() -> Option<std::string::String> {
     let mut buf = [0u8; 512];
     let n = unsafe { flashnx_self_nro(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
     if n <= 0 {
@@ -132,7 +132,7 @@ fn marker(path: &str) -> bool {
 
 /// (major, minor, patch) of "2.1.0" or "v2.1.0"; a suffix after a number
 /// ("2.1.0-beta") is dropped.
-fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     let s = s.trim().trim_start_matches(['v', 'V']);
     let mut it = s.split('.').map(|p| {
         let digits: std::string::String = p.chars().take_while(|c| c.is_ascii_digit()).collect();

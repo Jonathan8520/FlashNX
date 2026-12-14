@@ -74,7 +74,8 @@ impl SetSection {
 
     /// How many places the cursor can take in the pane. None in Quitter, whose
     /// pane only explains what it does: the cursor does not go in there. In
-    /// About only the update row takes it; the credits are things to read.
+    /// About only the update and the HOME Menu icon take it; the credits are
+    /// things to read.
     fn pane_len(self) -> usize {
         match self {
             SetSection::Language => crate::loc::PICKER_LANGS.len(),
@@ -93,7 +94,8 @@ const DEFAULTS_ROWS: &[&str] =
     &["TOUCHES", "VITESSE", "AFFICHAGE", "ROTATION", "ZOOM", "PIXELS", "FILTRE", "AA", "FPS", "OVERCLOCK"];
 const PROFILE_ROWS: &[&str] = &["PSEUDO"];
 const HELP_ROWS: &[&str] = &["BUG", "IDEE"];
-const ABOUT_ROWS: &[&str] = &["MAJ"];
+// The update, then FlashNX's own icon on the HOME Menu.
+const ABOUT_ROWS: &[&str] = &["MAJ", "TUILE"];
 
 /// The languages, three to a row.
 const LANG_COLS: usize = 3;
@@ -333,6 +335,7 @@ fn row_a(s: &mut State, section: SetSection, key: &str) {
             }
         }
         (SetSection::About, "MAJ") => update_flow::about_row_a(s),
+        (SetSection::About, "TUILE") => self_tile_row_a(s),
         _ => {}
     }
 }
@@ -1645,9 +1648,9 @@ fn help_pane(
     };
 }
 
-/// À propos: the version, whether a newer one exists (the one row the cursor
-/// goes to), who made FlashNX and under which licence, what it is built on,
-/// and where its games come from.
+/// À propos: the version, whether a newer one exists and FlashNX's own icon on
+/// the HOME Menu (the two rows the cursor goes to), who made FlashNX and under
+/// which licence, what it is built on, and where its games come from.
 fn about_pane(
     b: &mut SwitchRenderBackend,
     logo: (u32, u32, u32),
@@ -1657,6 +1660,8 @@ fn about_pane(
 ) {
     use crate::updater::Check;
     let u = crate::loc_ui::ui();
+    let about = SetSection::About;
+    let tile_row = row_of(about, "TUILE");
     let top = b.settings_title(u.sec_about, None);
     let version = u.about_version.replacen("{}", crate::bugreport::APP_VERSION, 1);
     // The author's name is the licence's attribution: written as it is, in
@@ -1674,15 +1679,36 @@ fn about_pane(
         (None, Check::NotYet | Check::Failed) => u.upd_unknown.to_string(),
     };
     let fresh = installed.is_some() || matches!(check, Check::Available(_));
-    let row = [Row::new(Icon::CloudDownload, u.upd_row)
-        .value(&state)
-        .mark_if(fresh, Icon::CloudDownload, ui_col::GOLD)
-        .opens_if(fresh)];
-    let glide = pane_glide(SetSection::About);
-    let (c, y, _) = b.settings_block(y + 14.0, &row, focus.map(|_| 0), glide);
+    // FlashNX's own icon: missing, at this version, or showing the version
+    // that installed it. The first start of a newer version puts it in again
+    // at that version, however it came (`update_flow`); A does it by hand,
+    // as for an icon showing a newer number. The icon starts the new .nro
+    // anyway: only the number on its HOME Menu page stays behind.
+    let tile = self_tile_state();
+    let tile_value = match &tile {
+        SelfTile::Absent => u.tile_absent.to_string(),
+        SelfTile::Current => u.upd_latest.to_string(),
+        SelfTile::Old(v) => u.about_version.replacen("{}", v, 1),
+    };
+    let tile_old = matches!(tile, SelfTile::Old(_));
+    let rows = [
+        Row::new(Icon::CloudDownload, u.upd_row)
+            .value(&state)
+            .mark_if(fresh, Icon::CloudDownload, ui_col::GOLD)
+            .opens_if(fresh),
+        Row::new(Icon::Home, u.tile_row).value(&tile_value).mark_if(tile_old, Icon::Home, ui_col::GOLD),
+    ];
+    let glide = pane_glide(about);
+    let (c, y, _) = b.settings_block(y + 10.0, &rows, focus, glide);
     cells.extend(c);
-    let y = b.settings_note(y + 8.0, u.upd_help, 2);
+    let on_tile = focus == Some(tile_row);
+    let y = b.settings_note(y + 8.0, if on_tile { u.tile_help } else { u.upd_help }, 2);
     *hints = match focus {
+        Some(_) if on_tile => match tile {
+            SelfTile::Absent => std::vec![(&[Btn::A][..], u.install), (&[Btn::B][..], u.back)],
+            SelfTile::Old(_) => std::vec![(&[Btn::A][..], u.tile_update), (&[Btn::B][..], u.back)],
+            SelfTile::Current => std::vec![(&[Btn::B][..], u.back)],
+        },
         Some(_) if installed.is_some() => std::vec![(&[Btn::A][..], u.upd_restart), (&[Btn::B][..], u.back)],
         Some(_) if matches!(check, Check::Available(_)) => {
             std::vec![(&[Btn::A][..], u.install), (&[Btn::B][..], u.back)]
@@ -1705,7 +1731,9 @@ fn about_pane(
         // beside the logo itself.
         Row::new(Icon::Image, u.about_fp_logo).image(fp_logo).value("Flashpoint Archive (CC BY 4.0)"),
     ];
-    b.settings_block(y + 14.0, &rows, None, glide);
+    // Closer together than the rows above (48 px, the pane's list rows): with
+    // the icon's row, five rows of 58 would run past the foot of the pane.
+    b.settings_block_h(y + 10.0, &rows, None, glide, 48.0);
 }
 
 /// Quoi de neuf: a group per version, the newest first, a row per note under

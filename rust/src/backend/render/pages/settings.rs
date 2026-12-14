@@ -596,28 +596,42 @@ impl SwitchRenderBackend {
         focus: Option<usize>,
         glide_key: u32,
     ) -> (std::vec::Vec<(f32, f32, f32, f32)>, f32, super::super::kit::list::CtrlSegs) {
-        let h = BLOCK_ROW_H * rows.len() as f32;
+        self.settings_block_h(top, rows, focus, glide_key, BLOCK_ROW_H)
+    }
+
+    /// `settings_block` with rows `row_h` tall: the About page's credits,
+    /// things to read that the cursor never visits, sit closer together so
+    /// its two rows that act fit above them.
+    pub(crate) fn settings_block_h(
+        &mut self,
+        top: f32,
+        rows: &[Row],
+        focus: Option<usize>,
+        glide_key: u32,
+        row_h: f32,
+    ) -> (std::vec::Vec<(f32, f32, f32, f32)>, f32, super::super::kit::list::CtrlSegs) {
+        let h = row_h * rows.len() as f32;
         self.kit_rrect(PANE_X, top, PANE_W, h, BLOCK_RADIUS, col::PANEL);
         for i in 1..rows.len() {
-            let ly = (top + i as f32 * BLOCK_ROW_H).round();
+            let ly = (top + i as f32 * row_h).round();
             self.draw_overlay_rect(PANE_X + 18.0, ly, PANE_W - 36.0, 1.0, col::LINE);
         }
         if let Some(f) = focus.filter(|f| *f < rows.len()) {
             let now = unsafe { ruffle_tick_now() };
-            let hy = glide_y(top + f as f32 * BLOCK_ROW_H, glide_key, now);
+            let hy = glide_y(top + f as f32 * row_h, glide_key, now);
             let a = focus_alpha(glide_key);
             if a > 0.0 {
-                self.kit_focus_pill_alpha(PANE_X, hy, PANE_W, BLOCK_ROW_H, a);
+                self.kit_focus_pill_alpha(PANE_X, hy, PANE_W, row_h, a);
             }
-            focus_report(glide_key, (PANE_X, top + f as f32 * BLOCK_ROW_H, PANE_W, BLOCK_ROW_H), radius::ROW, 1.0);
+            focus_report(glide_key, (PANE_X, top + f as f32 * row_h, PANE_W, row_h), radius::ROW, 1.0);
         }
         let mut cells = std::vec::Vec::with_capacity(rows.len());
         let mut segs = std::vec::Vec::new();
         for (i, row) in rows.iter().enumerate() {
-            let y = top + i as f32 * BLOCK_ROW_H;
-            let parts = self.kit_row_item(PANE_X, y + BLOCK_ROW_H * 0.5, PANE_W, row, focus == Some(i));
+            let y = top + i as f32 * row_h;
+            let parts = self.kit_row_item(PANE_X, y + row_h * 0.5, PANE_W, row, focus == Some(i));
             segs.extend(parts.into_iter().map(|(p, r)| (i, p, r)));
-            cells.push((PANE_X, y, PANE_W, BLOCK_ROW_H));
+            cells.push((PANE_X, y, PANE_W, row_h));
         }
         (cells, top + h, segs)
     }

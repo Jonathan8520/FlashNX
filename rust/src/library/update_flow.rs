@@ -20,6 +20,7 @@ pub(crate) fn back_to(from: UpdFrom) -> Screen {
 pub(crate) fn drive() {
     crate::updater::drive();
     let Ok(mut s) = LIBRARY.lock() else { return };
+    refresh_tile_after_update(&mut s);
     match s.screen {
         Screen::List { selection, scroll_offset } => {
             // Never over a window still closing onto the grid.
@@ -43,6 +44,56 @@ pub(crate) fn drive() {
             }
         },
         _ => {}
+    }
+}
+
+/// The version whose first start looked at FlashNX's own tile. Each version
+/// looks once, whatever brought it: the update in À propos, the Homebrew App
+/// Store, a copy by hand.
+const TILE_SEEN_FILE: &str = "sdmc:/switch/FlashNX/tile_version.txt";
+
+/// Looked for once per run.
+static TILE_LOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// At the first frame of a version's first start: FlashNX's own icon, when it
+/// starts this very `.nro` and its HOME Menu page shows an older number, is
+/// put in again at this version (an update replaces the `.nro` the icon
+/// starts, never the icon). Once, with a toast; the screen waits the second
+/// or so the install takes.
+/// An icon showing a newer number, or one that starts another copy of
+/// FlashNX, is left as it is: the About row still offers it.
+fn refresh_tile_after_update(s: &mut State) {
+    if TILE_LOOKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let here = crate::bugreport::APP_VERSION;
+    let seen = crate::sources::gamezip::read_file_bounded(TILE_SEEN_FILE, 32)
+        .map(|b| std::string::String::from_utf8_lossy(&b).trim().to_string())
+        .unwrap_or_default();
+    if seen == here {
+        return;
+    }
+    // Written first, and nothing tried when it cannot be: a refusal would
+    // otherwise come back as a red toast at every start.
+    if std::fs::write(TILE_SEEN_FILE, here.as_bytes()).is_err() {
+        return;
+    }
+    crate::sd::commit();
+    let me = crate::updater::self_nro().unwrap_or_default();
+    if !me.eq_ignore_ascii_case(SELF_NRO) {
+        log(&std::format!("tile: first start of {}, from {}, not the .nro our tile starts\n", here, me));
+        return;
+    }
+    let state = self_tile_state();
+    log(&std::format!("tile: first start of {} (last {}), FlashNX's own tile is {:?}\n", here, seen, state));
+    if let SelfTile::Old(v) = &state {
+        let older = match (crate::updater::parse_version(v), crate::updater::parse_version(here)) {
+            (Some(a), Some(b)) => a < b,
+            _ => false,
+        };
+        if older {
+            put_self_tile(s, &state);
+        }
     }
 }
 
