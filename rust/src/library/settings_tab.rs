@@ -92,7 +92,8 @@ const LIBRARY_ROWS: &[&str] = &["VUE", "DOSSIER", "JAQUETTES", "SONS"];
 // controls, the picture as their ÉCRAN page lists it, the performance).
 const DEFAULTS_ROWS: &[&str] =
     &["TOUCHES", "VITESSE", "AFFICHAGE", "ROTATION", "ZOOM", "PIXELS", "FILTRE", "AA", "FPS", "OVERCLOCK"];
-const PROFILE_ROWS: &[&str] = &["PSEUDO"];
+// The nickname, then the profiles shared from this console (their page).
+const PROFILE_ROWS: &[&str] = &["PSEUDO", "PARTAGES"];
 const HELP_ROWS: &[&str] = &["BUG", "IDEE"];
 // The update, then FlashNX's own icon on the HOME Menu.
 const ABOUT_ROWS: &[&str] = &["MAJ", "TUILE"];
@@ -334,10 +335,49 @@ fn row_a(s: &mut State, section: SetSection, key: &str) {
                 s.screen = Screen::BugPicker { selection: 0, scroll_offset: 0 };
             }
         }
+        (SetSection::Profile, "PARTAGES") => open_shared(s),
         (SetSection::About, "MAJ") => update_flow::about_row_a(s),
         (SetSection::About, "TUILE") => self_tile_row_a(s),
         _ => {}
     }
+}
+
+/// Profil › Partagés par toi, A: the page of the profiles shared from this
+/// console. From the catalog as the section gathered it, so no network here.
+/// Before it is in the row shows "…" or the reason it will not come, and A
+/// has nothing to open; with none shared, A says so, as Signaler un bug does
+/// with no game.
+fn open_shared(s: &mut State) {
+    if !crate::profiles::index_cached() {
+        crate::sfx::hush();
+        return;
+    }
+    let mine = crate::profiles::my_shared();
+    if mine.is_empty() {
+        set_toast(s, crate::loc_ui::ui().shared_none.to_string(), TOAST_INFO);
+        crate::sfx::choose(crate::sfx::Sfx::Error);
+        return;
+    }
+    // Each profile's cover is its game's in the library: the name it was
+    // shared under is the library's own, so the exact name first, then the
+    // loose match the profile pickers use. A game gone from the library has
+    // none, and its row the plain tile.
+    let rows = mine
+        .into_iter()
+        .map(|m| {
+            let loose = crate::profiles::normalize_title(&m.title);
+            let basename = s
+                .entries
+                .iter()
+                .find(|e| e.display_name == m.title)
+                .or_else(|| s.entries.iter().find(|e| crate::profiles::normalize_title(&e.display_name) == loose))
+                .map(|e| e.basename.clone())
+                .unwrap_or_default();
+            (m.title, basename, m.applied)
+        })
+        .collect();
+    s.shared_rows = rows;
+    s.screen = Screen::SharedProfiles { selection: 0, scroll_offset: 0 };
 }
 
 /// Lines of Quoi de neuf's box: the notes are written to fit, and a longer
@@ -924,6 +964,7 @@ pub(crate) fn subpage_tap(s: &mut State, k: usize) {
     let back = match s.screen {
         Screen::GamesDirPicker { .. } => settings_at(SetSection::Library, "DOSSIER"),
         Screen::BugPicker { .. } => settings_at(SetSection::Help, "BUG"),
+        Screen::SharedProfiles { .. } => settings_at(SetSection::Profile, "PARTAGES"),
         Screen::WhatsNew { .. } => news_column(),
         _ => return,
     };
@@ -1005,6 +1046,8 @@ enum Body {
     Folders { selection: usize, scroll: usize },
     /// The games a bug report can be about (Aide et retours).
     Games { selection: usize, scroll: usize },
+    /// The profiles shared from this console (Profil).
+    Shared { selection: usize, scroll: usize },
     /// Quoi de neuf's list, the cursor in it.
     News { selection: usize, line: usize },
 }
@@ -1038,6 +1081,9 @@ pub(crate) fn draw_settings(
         Screen::GamesDirConfirm { .. } => (SetSection::Library, false, Body::Folders { selection: 0, scroll: 0 }),
         Screen::BugPicker { selection, scroll_offset } => {
             (SetSection::Help, false, Body::Games { selection, scroll: scroll_offset })
+        }
+        Screen::SharedProfiles { selection, scroll_offset } => {
+            (SetSection::Profile, false, Body::Shared { selection, scroll: scroll_offset })
         }
         Screen::WhatsNew { selection, line } => (SetSection::News, false, Body::News { selection, line }),
         Screen::SettingsKeymapEditor => (
@@ -1084,6 +1130,7 @@ pub(crate) fn draw_settings(
         Body::Section { .. } => section.index() as u32,
         Body::Folders { .. } => 0x100,
         Body::Games { .. } => 0x101,
+        Body::Shared { .. } => 0x102,
         Body::News { .. } => SetSection::News.index() as u32,
     };
     let saved = backend.settings_pane_begin(pane_key);
@@ -1123,6 +1170,7 @@ pub(crate) fn draw_settings(
             list_rows = folders_page(backend, folder, selection, scroll, &mut hints);
         }
         Body::Games { selection, scroll } => list_rows = games_page(backend, selection, scroll, &mut hints),
+        Body::Shared { selection, scroll } => list_rows = shared_page(backend, selection, scroll, &mut hints),
         Body::News { selection, line } => news_cells = news_page(backend, Some(selection), line, &mut hints),
     }
     backend.settings_pane_end(saved);
@@ -1155,8 +1203,12 @@ pub(crate) fn draw_settings(
     if !under && !sending {
         match body {
             Body::Section { .. } => backend.settings_publish(cells, segs),
-            Body::Folders { .. } | Body::Games { .. } => {
-                let crumb = if matches!(body, Body::Folders { .. }) { u.sec_library } else { u.sec_help };
+            Body::Folders { .. } | Body::Games { .. } | Body::Shared { .. } => {
+                let crumb = match body {
+                    Body::Folders { .. } => u.sec_library,
+                    Body::Shared { .. } => u.sec_profile,
+                    _ => u.sec_help,
+                };
                 let mut tail = std::vec![backend.settings_crumb_cell(crumb)];
                 tail.extend(cells);
                 backend.settings_publish_tail(list_rows, tail);
@@ -1441,8 +1493,9 @@ fn language_pane(
     };
 }
 
-/// Profil: the nickname shown on the controls a player shares, and where
-/// sharing them happens.
+/// Profil: the nickname shown on the controls a player shares, where sharing
+/// them happens, the player's figures (the profiles shared from here open
+/// their page) and the whole community's.
 fn profile_pane(
     b: &mut SwitchRenderBackend,
     focus: Option<usize>,
@@ -1456,33 +1509,69 @@ fn profile_pane(
     let row = [Row::new(Icon::User, u.row_pseudo)
         .value(if name.is_empty() { u.not_set } else { name.as_str() })
         .keyboard()];
-    let (c, y, _) = b.settings_block(top, &row, focus.map(|_| 0), pane_glide(SetSection::Profile));
+    let pseudo_row = row_of(SetSection::Profile, "PSEUDO");
+    let (c, y, _) =
+        b.settings_block(top, &row, focus.filter(|r| *r == pseudo_row).map(|_| 0), pane_glide(SetSection::Profile));
     cells.extend(c);
     let y = b.settings_note(y + 8.0, u.help_pseudo, 2);
     // The way to a game's sharing, in the words its menus use.
     let path = menu_path(&[u.hint_options, lc.opt_keys, lc.opt_share]);
     let y = b.settings_note_icon(y + 16.0, Icon::Share, &u.help_share_where.replacen("{}", &path, 1), ui_col::TEXT3);
-    // The player's figures on the shared profiles (Jonathan, 2026-10-14), to
-    // read, not to act on: no row takes the cursor.
+    // The player's figures on the shared profiles (Jonathan, 2026-10-14). The
+    // first opens the page of those profiles, each with the times it was
+    // applied, once the catalog is in and holds some; the second is to read.
     let fig = drive_share_figures();
     let unknown = |known_missing: bool| if known_missing { "\u{2014}" } else { "\u{2026}" };
     let gone = fig.offline || fig.failed;
-    let mine = fig.mine.map(crate::loc_ui::profiles);
-    let applied = fig.applied.map(|n| crate::loc_ui::times(n as usize));
+    let stats = fig.stats;
+    let mine = stats.map(|s| crate::loc_ui::profiles(s.mine));
+    let applied = stats.and_then(|s| s.applied).map(|n| crate::loc_ui::times(n as usize));
+    let none_shared = stats.is_some_and(|s| s.mine == 0);
+    let shared_row = row_of(SetSection::Profile, "PARTAGES");
     let rows = [
-        Row::new(Icon::Share, u.stat_shared).value(mine.as_deref().unwrap_or(unknown(gone))),
-        Row::new(Icon::Users, u.stat_applied).value(applied.as_deref().unwrap_or(unknown(gone || fig.catalog_in))),
+        Row::new(Icon::Share, u.stat_shared)
+            .value(mine.as_deref().unwrap_or(unknown(gone)))
+            .opens_if(stats.is_some_and(|s| s.mine > 0))
+            .dim(none_shared),
+        Row::new(Icon::Users, u.stat_applied).value(applied.as_deref().unwrap_or(unknown(gone || stats.is_some()))),
     ];
     let y = b.settings_caption(y + 26.0, u.stats_title);
-    let (_, y, _) = b.settings_block(y, &rows, None, pane_glide(SetSection::Profile));
-    if fig.offline {
-        b.settings_note(y + 8.0, lc.err_no_internet, 2);
+    let focus_shared = focus.filter(|r| *r == shared_row).map(|_| 0);
+    let (c, y, _) = b.settings_block(y, &rows, focus_shared, pane_glide(SetSection::Profile));
+    // Only the first row takes the cursor (and a finger): the pane's rows in
+    // the order of `PROFILE_ROWS`.
+    cells.extend(c.into_iter().take(1));
+    let y = if fig.offline {
+        b.settings_note(y + 8.0, lc.err_no_internet, 2)
     } else if fig.failed {
-        b.settings_note(y + 8.0, lc.profile_catalog_offline, 2);
+        b.settings_note(y + 8.0, lc.profile_catalog_offline, 2)
+    } else {
+        y
+    };
+    // The whole catalog, every player's: what sharing adds to, and what a
+    // player who never shared can already find in the pickers. Only once it
+    // is in; the figures above already say when it will not come.
+    if let Some(s) = stats.filter(|s| s.total > 0) {
+        let count = |n: usize| crate::backend::render::imp_count(n as u64);
+        let (total, games, players) = (count(s.total), count(s.games), count(s.players));
+        let rows = [
+            Row::new(Icon::Share, u.community_profiles).value(&total),
+            Row::new(Icon::Gamepad, u.community_games).value(&games),
+            Row::new(Icon::Users, u.community_players).value(&players),
+        ];
+        let y = b.settings_caption(y + 26.0, u.community_title);
+        // Rows to read, the cursor never on them: closer together, as About's
+        // credits, so the block ends above the footer (649 of 652 px).
+        b.settings_block_h(y, &rows, None, pane_glide(SetSection::Profile), 48.0);
     }
-    if focus.is_some() {
-        *hints = std::vec![(&[Btn::A][..], u.type_text), (&[Btn::B][..], u.back)];
-    }
+    *hints = match focus {
+        Some(r) if r == shared_row && stats.is_some_and(|s| s.mine > 0) => {
+            std::vec![(&[Btn::A][..], u.open), (&[Btn::B][..], u.back)]
+        }
+        Some(r) if r == shared_row => std::vec![(&[Btn::B][..], u.back)],
+        Some(_) => std::vec![(&[Btn::A][..], u.type_text), (&[Btn::B][..], u.back)],
+        None => std::vec::Vec::new(),
+    };
 }
 
 /// Réglages › Profil's figures on the shared profiles, gathered while the
@@ -1501,7 +1590,7 @@ struct ShareFigures {
     net: FiguresNet,
     /// The figures, counted once when the catalog came in (`profiles::share_stats`
     /// copies the index: not a thing to do every frame).
-    stats: Option<(usize, Option<u32>)>,
+    stats: Option<crate::profiles::ShareStats>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1516,13 +1605,11 @@ enum FiguresNet {
 
 static SHARE_FIGURES: std::sync::Mutex<Option<ShareFigures>> = std::sync::Mutex::new(None);
 
-/// What the section shows: each figure once it is known.
+/// What the section shows: the figures once the catalog is in (an applied
+/// count still missing then will not come).
 #[derive(Default)]
 struct FiguresView {
-    mine: Option<usize>,
-    applied: Option<u32>,
-    /// The catalog is in: an applied count still missing then will not come.
-    catalog_in: bool,
+    stats: Option<crate::profiles::ShareStats>,
     offline: bool,
     failed: bool,
 }
@@ -1600,9 +1687,7 @@ fn drive_share_figures() -> FiguresView {
     }
     let stats = f.stats;
     FiguresView {
-        mine: stats.map(|s| s.0),
-        applied: stats.and_then(|s| s.1),
-        catalog_in: stats.is_some(),
+        stats,
         offline: f.net == FiguresNet::Offline,
         failed: f.net == FiguresNet::Done && stats.is_none(),
     }
@@ -1922,12 +2007,47 @@ fn games_page(
         .unwrap_or_default();
     let refs: std::vec::Vec<(&str, &str, &str)> =
         games.iter().map(|(n, b, p)| (n.as_str(), b.as_str(), p.as_str())).collect();
-    b.settings_game_list(top, &refs, selection, scroll, BUG_PICKER_VISIBLE_ROWS);
+    b.settings_game_list(top, &refs, selection, scroll, BUG_PICKER_VISIBLE_ROWS, true);
     *hints = std::vec![
         (&[Btn::A][..], u.choose),
         (&[Btn::L, Btn::R][..], u.page),
         (&[Btn::B][..], u.back),
     ];
+    refs.len()
+}
+
+/// Profil › Partagés par toi: the profiles shared from this console, the most
+/// applied first, each with its game's cover and the times it was applied, as
+/// the profile pickers write it (nothing for none yet). To read: A does
+/// nothing here, so the footer offers it no word.
+fn shared_page(
+    b: &mut SwitchRenderBackend,
+    selection: usize,
+    scroll: usize,
+    hints: &mut std::vec::Vec<HintItem<'static>>,
+) -> usize {
+    let u = crate::loc_ui::ui();
+    let top = b.settings_subpage_title(u.sec_profile, u.shared_title, u.shared_sub);
+    let rows = LIBRARY.lock().ok().map(|s| s.shared_rows.clone()).unwrap_or_default();
+    let applied: std::vec::Vec<std::string::String> = rows
+        .iter()
+        .map(|(_, _, n)| match *n {
+            0 => std::string::String::new(),
+            1 => u.profile_applied_1.to_string(),
+            n => u.profile_applied_n.replace("{}", &crate::backend::render::imp_count(n as u64)),
+        })
+        .collect();
+    let refs: std::vec::Vec<(&str, &str, &str)> = rows
+        .iter()
+        .zip(applied.iter())
+        .map(|((name, basename, _), a)| (name.as_str(), basename.as_str(), a.as_str()))
+        .collect();
+    b.settings_game_list(top, &refs, selection, scroll, BUG_PICKER_VISIBLE_ROWS, false);
+    *hints = if refs.len() > BUG_PICKER_VISIBLE_ROWS {
+        std::vec![(&[Btn::L, Btn::R][..], u.page), (&[Btn::B][..], u.back)]
+    } else {
+        std::vec![(&[Btn::B][..], u.back)]
+    };
     refs.len()
 }
 

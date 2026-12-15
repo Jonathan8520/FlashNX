@@ -397,7 +397,7 @@ pub fn is_mine(profile_id: &str) -> bool {
 /// the same game under both "Super Mario 63" and "Super Mario 63.swf" (the extension
 /// leaked into the raw filename title) — without it they'd normalize to
 /// "supermario63" vs "supermario63swf" and never fuzzy-match each other.
-fn normalize_title(s: &str) -> std::string::String {
+pub(crate) fn normalize_title(s: &str) -> std::string::String {
     let lower: std::string::String = s.chars().flat_map(|c| c.to_lowercase()).collect();
     let base = lower.strip_suffix(".swf").unwrap_or(&lower);
     base.chars().filter(|c| c.is_alphanumeric()).collect()
@@ -905,18 +905,79 @@ pub fn ingest_counts(bytes: std::vec::Vec<u8>) {
     take_counts(bytes);
 }
 
-/// The profiles shared from this console, from the cached index, and the
-/// times they were applied, from the cached counters (`None` while they are
-/// not in). `None` while the index is not.
-pub fn share_stats() -> Option<(usize, Option<u32>)> {
+/// Réglages › Profil's figures: the player's own shared profiles, and the
+/// whole catalog's.
+#[derive(Clone, Copy)]
+pub struct ShareStats {
+    /// Profiles shared from this console.
+    pub mine: usize,
+    /// The times they were applied, by anyone (the counters do not say who,
+    /// so the player's own applies are in it). `None` while the counters are
+    /// not in.
+    pub applied: Option<u32>,
+    /// Every profile in the catalog.
+    pub total: usize,
+    /// The games they are for, one per SWF: two versions of a game count twice.
+    pub games: usize,
+    /// The consoles they were shared from (the install part of each id).
+    pub players: usize,
+}
+
+/// The figures, from the cached index and counters. `None` while the index is
+/// not in. Copies the index: once when it comes in, not every frame.
+pub fn share_stats() -> Option<ShareStats> {
     let index = ONLINE_INDEX.lock().ok().and_then(|g| g.clone())?;
+    let counts = COUNTS.lock().ok().and_then(|g| g.clone());
     let mine: std::vec::Vec<&IndexEntry> = index.iter().filter(|e| is_mine(&e.id)).collect();
-    let applied = COUNTS
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
+    let applied = counts
+        .as_ref()
         .map(|counts| mine.iter().map(|e| counts.get(&e.id).copied().unwrap_or(0)).sum());
-    Some((mine.len(), applied))
+    let mut games = std::collections::BTreeSet::new();
+    let mut players = std::collections::BTreeSet::new();
+    for e in &index {
+        games.insert(if !e.swf_hash.is_empty() {
+            e.swf_hash.clone()
+        } else if !e.fp_uuid.is_empty() {
+            e.fp_uuid.clone()
+        } else {
+            normalize_title(&e.title)
+        });
+        players.insert(install_of(&e.id).unwrap_or(&e.id).to_string());
+    }
+    Some(ShareStats { mine: mine.len(), applied, total: index.len(), games: games.len(), players: players.len() })
+}
+
+/// The install a catalog id was shared from: its last part, 8 hex digits
+/// (`<slug>-<game>-<install>`). `None` for an id without one.
+fn install_of(id: &str) -> Option<&str> {
+    let (_, last) = id.rsplit_once('-')?;
+    (last.len() == 8 && last.bytes().all(|b| b.is_ascii_hexdigit())).then_some(last)
+}
+
+/// One of the player's shared profiles, as Réglages › Profil lists them.
+pub struct MyShared {
+    /// The game's name, as the library showed it when the profile was shared.
+    pub title: std::string::String,
+    /// The times it was applied (0 while the counters are not in).
+    pub applied: u32,
+}
+
+/// The player's shared profiles, the most applied first, then by name. Empty
+/// while the index is not in.
+pub fn my_shared() -> std::vec::Vec<MyShared> {
+    let index = ONLINE_INDEX.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    let counts = COUNTS.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    let mut out: std::vec::Vec<MyShared> = index
+        .iter()
+        .filter(|e| is_mine(&e.id))
+        .map(|e| MyShared { title: e.title.clone(), applied: counts.get(&e.id).copied().unwrap_or(0) })
+        .collect();
+    out.sort_by(|a, b| {
+        b.applied
+            .cmp(&a.applied)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    out
 }
 
 #[derive(serde::Serialize)]

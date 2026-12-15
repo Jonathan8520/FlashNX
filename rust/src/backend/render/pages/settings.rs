@@ -58,6 +58,7 @@ const CRUMB_TEXT_DX: f32 = 22.0;
 const GLIDE_KEY_NAV: u32 = 0x5E10_0000;
 const GLIDE_KEY_CARDS: u32 = 0x5E30_0000;
 const GLIDE_KEY_BUG_PAGE: u32 = 58;
+const GLIDE_KEY_SHARED_PAGE: u32 = 59;
 
 /// How long a new section takes to settle in the pane, and from how far: the
 /// mockup's cursor timing (120 ms). A slide and not a cut, so the eye sees the
@@ -863,9 +864,13 @@ impl SwitchRenderBackend {
         top + rows.len().min(visible) as f32 * LIST_ROW_H
     }
 
-    /// A bug report's game list inside the pane: each game's cover, its name
-    /// and the time played, last played first. `games` is (name, basename,
-    /// time played).
+    /// A list of games inside the pane: each game's cover, its name and a
+    /// figure. `games` is (name, basename, figure); an empty basename (a game
+    /// no longer in the library) gets the plain tile. `ask` marks the rows
+    /// whose A opens the keyboard (a bug report's game list, last played
+    /// first, the time played as the figure); without it the rows are only
+    /// read (Réglages › Profil's shared profiles, with the times each was
+    /// applied).
     pub(crate) fn settings_game_list(
         &mut self,
         top: f32,
@@ -873,6 +878,7 @@ impl SwitchRenderBackend {
         selection: usize,
         scroll: usize,
         visible: usize,
+        ask: bool,
     ) {
         const THUMB_W: f32 = 64.0;
         const THUMB_H: f32 = 40.0;
@@ -885,7 +891,7 @@ impl SwitchRenderBackend {
             pill_h: GAME_ROW_H - 4.0,
             pinned: 0,
             visible,
-            key: GLIDE_KEY_BUG_PAGE,
+            key: if ask { GLIDE_KEY_BUG_PAGE } else { GLIDE_KEY_SHARED_PAGE },
             scrollbar_x: if scrolls { Some(PANE_X + PANE_W - 10.0) } else { None },
         };
         let (x, w) = (spec.x, spec.w);
@@ -894,7 +900,8 @@ impl SwitchRenderBackend {
             let tx = x + 14.0;
             let ty = (cy - THUMB_H * 0.5).round();
             // Covers are decoded once and cached; only the rows on screen ask.
-            match s.cover_thumb(basename) {
+            let cover = if basename.is_empty() { None } else { s.cover_thumb(basename) };
+            match cover {
                 // The cover rule, as everywhere: whole over its blur when
                 // filling the box would crop too much.
                 Some((tex, tw, th, amb)) if tex != 0 => {
@@ -905,9 +912,11 @@ impl SwitchRenderBackend {
                     s.kit_icon(tx + (THUMB_W - 18.0) * 0.5, cy, 18.0, Icon::Gamepad, col::TEXT3);
                 }
             }
-            // A on a game asks for the description on the Switch keyboard.
+            // A on a bug report's game asks for the description on the Switch
+            // keyboard.
             let rx = tx + THUMB_W - 4.0;
-            s.kit_row_item(rx, cy, x + w - rx, &Row::plain(name).value(played).keyboard(), focused);
+            let row = Row::plain(name).value(played);
+            s.kit_row_item(rx, cy, x + w - rx, &if ask { row.keyboard() } else { row }, focused);
         });
     }
 

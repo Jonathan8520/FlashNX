@@ -200,6 +200,10 @@ pub(crate) enum Screen {
     /// `scroll_offset` the topmost visible row. A describes + sends, B goes
     /// back to the row that opened it.
     BugPicker { selection: usize, scroll_offset: usize },
+    /// RÉGLAGES > Profil > Partagés par toi, inside the pane: the profiles
+    /// shared from this console, the most applied first (`shared_rows`), to
+    /// read. B goes back to the row that opened it.
+    SharedProfiles { selection: usize, scroll_offset: usize },
     /// Réglages > Quoi de neuf, in its list: the cursor on note `selection`
     /// of them all (`whats_new`), its box read from line `line` (ZL / ZR, for
     /// a note longer than the box).
@@ -1759,6 +1763,11 @@ pub(crate) struct State {
     /// Community control profiles matching the game in the open `ProfileList`
     /// (#20). Filled by `run_open_profiles_flow`, indexed by the picker selection.
     profile_matches: std::vec::Vec<crate::profiles::Match>,
+    /// The rows of `Screen::SharedProfiles`, taken when it opens: each shared
+    /// profile's game name, the basename of the library game it is for (its
+    /// cover; empty when the game is not in the library any more) and the
+    /// times it was applied.
+    shared_rows: std::vec::Vec<(std::string::String, std::string::String, u32)>,
     /// True while the picker lists the player's other games to copy from
     /// (COPY FROM ANOTHER GAME); `profile_saved_matches` keeps the community
     /// list for B.
@@ -2155,6 +2164,7 @@ static LIBRARY: Mutex<State> = Mutex::new(State {
     cover_candidates: std::vec::Vec::new(),
     cover_use_shot: false,
     profile_matches: std::vec::Vec::new(),
+    shared_rows: std::vec::Vec::new(),
     profile_copy_mode: false,
     profile_saved_matches: std::vec::Vec::new(),
     touches_can_revert: false,
@@ -4195,6 +4205,12 @@ fn commit_row_scroll(offset: usize, sel_lo: usize, sel_hi: usize) {
                 scroll_offset: offset,
             };
         }
+        Screen::SharedProfiles { selection, .. } => {
+            s.screen = Screen::SharedProfiles {
+                selection: selection.clamp(sel_lo, hi),
+                scroll_offset: offset,
+            };
+        }
         Screen::GamesDirPicker { selection, .. } => {
             // CHOISIR and REMONTER are pinned above the listing and never leave
             // the screen, so a cursor parked on one of them is still visible and
@@ -4312,6 +4328,14 @@ fn set_screen_selection(s: &mut State, idx: usize) -> bool {
                 return false;
             }
             put!(selection, Screen::BugPicker { selection: idx, scroll_offset })
+        }
+        Screen::SharedProfiles { selection, scroll_offset } => {
+            let rows = s.shared_rows.len();
+            if idx >= rows {
+                settings_tab::subpage_tap(s, idx - rows);
+                return false;
+            }
+            put!(selection, Screen::SharedProfiles { selection: idx, scroll_offset })
         }
         Screen::WhatsNew { selection, .. } => {
             let rows = settings_tab::news_len();
@@ -5580,6 +5604,10 @@ fn input_inner(button: &str) -> bool {
             handle_bug_picker_input(&mut s, button, selection, scroll_offset);
             true
         }
+        Screen::SharedProfiles { selection, scroll_offset } => {
+            handle_shared_profiles_input(&mut s, button, selection, scroll_offset);
+            true
+        }
         Screen::WhatsNew { selection, line } => {
             settings_tab::handle_whats_new_input(&mut s, button, selection, line);
             true
@@ -6436,6 +6464,29 @@ fn handle_bug_picker_input(s: &mut State, button: &str, mut selection: usize, mu
     }
     scroll = clamp_scroll(scroll, selection, BUG_PICKER_VISIBLE_ROWS);
     s.screen = Screen::BugPicker { selection, scroll_offset: scroll };
+}
+
+/// Réglages > Profil > Partagés par toi: a list to read, walked and paged as
+/// the bug report's. A has nothing to do on it, and says nothing.
+fn handle_shared_profiles_input(s: &mut State, button: &str, mut selection: usize, mut scroll: usize) {
+    let total = s.shared_rows.len();
+    match button {
+        "Up" | "StickLUp" => selection = list_step_wrap(selection, -1, total),
+        "Down" | "StickLDown" => selection = list_step_wrap(selection, 1, total),
+        "L" => selection = selection.saturating_sub(BUG_PICKER_VISIBLE_ROWS),
+        "R" => selection = (selection + BUG_PICKER_VISIBLE_ROWS).min(total.saturating_sub(1)),
+        "B" | "Minus" => {
+            s.screen = settings_at(SetSection::Profile, "PARTAGES");
+            return;
+        }
+        "A" => {
+            crate::sfx::hush();
+            return;
+        }
+        _ => return,
+    }
+    scroll = clamp_scroll(scroll, selection, BUG_PICKER_VISIBLE_ROWS);
+    s.screen = Screen::SharedProfiles { selection, scroll_offset: scroll };
 }
 
 /// "Move the whole library here?": 0 = cancel, where it opens, 1 = move. The
@@ -12831,6 +12882,7 @@ fn touch_kind(screen: Screen) -> u32 {
         Screen::BugPicker { .. } => 101,
         Screen::GamesDirPicker { .. } => 102,
         Screen::WhatsNew { .. } => 103,
+        Screen::SharedProfiles { .. } => 104,
         // The keymap editor carries its sub-screen in the 70/80 bands: the pad
         // and its key picker share one window (one modal kind) but publish
         // different tables.
@@ -14599,7 +14651,11 @@ pub fn render(backend: &mut SwitchRenderBackend) {
             backend.set_ui_modal_scale(if modal_active { modal_scale } else { 1.0 });
             menu::draw(backend, now);
         }
-        Screen::Settings { .. } | Screen::GamesDirPicker { .. } | Screen::BugPicker { .. } | Screen::WhatsNew { .. } => {
+        Screen::Settings { .. }
+        | Screen::GamesDirPicker { .. }
+        | Screen::BugPicker { .. }
+        | Screen::SharedProfiles { .. }
+        | Screen::WhatsNew { .. } => {
             // A navbar TAB, not a popup: the page, its column and its pane, or
             // a page opened inside the pane.
             let logo = LIBRARY.lock().ok().map(|s| (s.banner_tex, s.banner_w, s.banner_h)).unwrap_or_default();
