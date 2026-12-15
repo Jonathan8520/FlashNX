@@ -85,7 +85,7 @@ pub(crate) fn releases() -> &'static [Release] {
 static RELEASES: &[Release] = &[
     Release {
         version: "2.1.3",
-        date: "2026-12-14",
+        date: "2026-12-15",
         notes: &[
             Note {
                 kind: Kind::Added,

@@ -2,7 +2,7 @@
 
 Homebrew Flash player for Nintendo Switch (`.nro`), powered by [Ruffle](https://github.com/ruffle-rs/ruffle).
 
-## v2.1.3 (2026-12-14)
+## v2.1.3 (2026-12-15)
 
 Super Mario Bros. Crossover, Orange Roulette, Curiously Strong All Night Long and Reva's Adventure EX no longer stop part-way, Learn 2 Fly's penguin slides again, the screen filters no longer darken the picture, games move more evenly on screen, and FlashNX's HOME Menu icon can be installed from Settings and now follows updates.
 
