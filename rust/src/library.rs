@@ -13865,6 +13865,21 @@ extern "C" {
     fn swf_picker_remove_dir(path: *const core::ffi::c_char) -> core::ffi::c_int;
 }
 
+/// When `render` last drew a frame, to see FlashNX come back (`render`).
+static LAST_RENDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Back from the HOME Menu: an icon may have been deleted there meanwhile, and
+/// the rows saying what is installed kept their answer: About's for the whole
+/// session ("À jour" over an icon gone, and A did nothing), a game's options
+/// while their panel stayed open. They ask the console again, on their next
+/// frame.
+fn forget_home_icons() {
+    if let Ok(mut g) = SELF_TILE.lock() {
+        *g = None;
+    }
+    options_panel::game_prefs_forget();
+}
+
 /// Delete the folder `dir` and everything in it: into FlashNX's trash, emptied
 /// in the background, or in place (swf_picker.cpp). `std::fs::remove_dir_all`
 /// does nothing on the card: the folders an import was meant to wipe stayed.
@@ -13937,10 +13952,14 @@ fn confirm_extract_stop(backend: &mut SwitchRenderBackend, frac: Option<f32>, de
             break;
         }
         draw_import_page(backend, ImportPhase::Extract, frac, detail, true);
+        leaving = crate::backend::render::settle(backend);
         unsafe { gl_context_swap() };
     }
     keep_going
 }
+
+/// The pop key of the extraction's stop question (`render::ask`).
+const QUESTION_KEY_EXTRACT: u32 = 14;
 
 /// Pump the download in flight one frame and draw where it stands: the main
 /// transfer, then the game's other files. `tick` false only draws (its stop
@@ -13952,15 +13971,11 @@ fn drive_download(backend: &mut SwitchRenderBackend, tick: bool) {
         .map(|s| {
             (
                 s.dl_companion_active,
-        leaving = crate::backend::render::settle(backend);
                 s.dl_companion_current.clone(),
                 s.dl_companion_queue.len() as u32,
                 s.dl_companion_done,
             )
         })
-/// The pop key of the extraction's stop question (`render::ask`).
-const QUESTION_KEY_EXTRACT: u32 = 14;
-
         .unwrap_or((false, std::string::String::new(), 0, 0));
     let (done, total) = net::download_progress();
     let frac = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
@@ -14250,6 +14265,23 @@ fn wait_frame() {
 
 pub fn render(backend: &mut SwitchRenderBackend) {
     use std::sync::atomic::Ordering;
+    // Back from the HOME Menu (or sleep, or a game). libnx's default focus
+    // handling has the console suspend FlashNX there without a word: the
+    // focus hook only fires in its "Notify" mode. The sign is the clock
+    // having jumped between two frames; a long blocking step reads the
+    // icons again too, which costs a few milliseconds.
+    {
+        let now = unsafe { ruffle_tick_now() };
+        let freq = unsafe { ruffle_tick_freq() }.max(1);
+        let last = LAST_RENDER.swap(now, Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) > freq {
+            log(&std::format!(
+                "library: {:.1} s without a frame, HOME Menu icons read again\n",
+                now.saturating_sub(last) as f64 / freq as f64
+            ));
+            forget_home_icons();
+        }
+    }
     if !IN_WAIT_FRAME.load(Ordering::Relaxed) {
         // The flows below block on the network; their requests draw frames
         // while they wait (`wait_frame`).
