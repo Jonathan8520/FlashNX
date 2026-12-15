@@ -8609,7 +8609,6 @@ fn draw_source_options(
     with_source_sheet(backend, url_idx, selection, |b, sheet| b.kit_sheet_at(sheet, x, OPTIONS_W));
     backend.clear_ui_transform();
     if let Some(q) = question {
-        use crate::backend::render::{Choice, Icon};
         let lc = crate::loc::s();
         let u = crate::loc_ui::ui();
         let detail = LIBRARY
@@ -8625,25 +8624,35 @@ fn draw_source_options(
                 }
             })
             .unwrap_or_default();
-        if let Some(p) = slide {
-            backend.set_ui_modal_scale(p);
+        let question = crate::backend::render::Question {
+            icon: crate::backend::render::Icon::Trash,
+            title: lc.histdel_title.to_string(),
+            body: lc.histdel_msg.to_string(),
+            detail: Some(detail),
+            choices: [(u.cancel, false), (lc.opt_delete, true)],
+            selection: q,
+            danger: true,
+            back: u.cancel,
+        };
+        match slide {
+            // Supprimer said yes: it leaves with the panel, on its timeline.
+            Some(p) => {
+                backend.set_ui_modal_scale(p);
+                backend.draw_question(&question);
+                backend.clear_ui_transform();
+            }
+            // It came up in one frame (the panel does not pop again under
+            // it, same kind) and went the same way on Annuler.
+            None => crate::backend::render::ask(backend, QUESTION_KEY_HISTORY, question),
         }
-        backend.draw_confirm(
-            Icon::Trash,
-            lc.histdel_title,
-            lc.histdel_msg,
-            Some(&detail),
-            &[
-                Choice { label: u.cancel, destructive: false },
-                Choice { label: lc.opt_delete, destructive: true },
-            ],
-            q,
-            true,
-            u.cancel,
-        );
-        backend.clear_ui_transform();
+    } else if slide.is_none() {
+        // Annuler: the question shrinks away over the panel.
+        crate::backend::render::settle(backend);
     }
 }
+
+/// The pop key of a source's delete question (`render::ask`).
+const QUESTION_KEY_HISTORY: u32 = 13;
 
 /// Remove the currently-displayed history URL and persist the trimmed list.
 /// Keeps `history_idx` in range (or None when the list becomes empty).
@@ -13879,7 +13888,7 @@ fn extract_marker_path() -> std::string::String {
 /// when the console closes FlashNX meanwhile. Returns once A, B and `-` are let
 /// go, so the press that answered does not reach the next page.
 fn confirm_extract_stop(backend: &mut SwitchRenderBackend, frac: Option<f32>, detail: &str, zip_size: u64) -> bool {
-    use crate::backend::render::{Choice, Icon};
+    use crate::backend::render::{Icon, Question};
     use crate::sfx::{play, Sfx};
     let u = crate::loc_ui::ui();
     let body = u.imp_stop_body.replacen("{}", &crate::backend::render::imp_amount(zip_size), 1);
@@ -13903,25 +13912,28 @@ fn confirm_extract_stop(backend: &mut SwitchRenderBackend, frac: Option<f32>, de
             break true;
         }
         draw_import_page(backend, ImportPhase::Extract, frac, detail, true);
-        backend.set_ui_modal_scale(1.0);
-        backend.draw_confirm(
-            Icon::Download,
-            u.imp_stop_title,
-            &body,
-            None,
-            &[
-                Choice { label: u.imp_keep_going, destructive: false },
-                Choice { label: u.imp_stop, destructive: true },
-            ],
-            sel,
-            true,
-            u.imp_keep_going,
+        // It came up and went in one frame, where the download's question
+        // (`DistantCancelConfirm`) pops in and shrinks away.
+        crate::backend::render::ask(
+            backend,
+            QUESTION_KEY_EXTRACT,
+            Question {
+                icon: Icon::Download,
+                title: u.imp_stop_title.to_string(),
+                body: body.clone(),
+                detail: None,
+                choices: [(u.imp_keep_going, false), (u.imp_stop, true)],
+                selection: sel,
+                danger: true,
+                back: u.imp_keep_going,
+            },
         );
         unsafe { gl_context_swap() };
     };
-    // At most two seconds.
+    // At most two seconds, the question shrinking away over the page first.
+    let mut leaving = true;
     for _ in 0..120 {
-        if unsafe { flashnx_frozen_pad_down() } & (32 | 256) == 0 {
+        if unsafe { flashnx_frozen_pad_down() } & (32 | 256) == 0 && !leaving {
             break;
         }
         draw_import_page(backend, ImportPhase::Extract, frac, detail, true);
@@ -13940,11 +13952,15 @@ fn drive_download(backend: &mut SwitchRenderBackend, tick: bool) {
         .map(|s| {
             (
                 s.dl_companion_active,
+        leaving = crate::backend::render::settle(backend);
                 s.dl_companion_current.clone(),
                 s.dl_companion_queue.len() as u32,
                 s.dl_companion_done,
             )
         })
+/// The pop key of the extraction's stop question (`render::ask`).
+const QUESTION_KEY_EXTRACT: u32 = 14;
+
         .unwrap_or((false, std::string::String::new(), 0, 0));
     let (done, total) = net::download_progress();
     let frac = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));

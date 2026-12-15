@@ -32,6 +32,84 @@ pub(crate) struct Choice<'a> {
     pub destructive: bool,
 }
 
+/// A question as data: what `draw_confirm` draws, kept from the last frame it
+/// was up so it can shrink away once answered, as every other window does.
+#[derive(Clone)]
+pub(crate) struct Question {
+    pub icon: Icon,
+    pub title: std::string::String,
+    pub body: std::string::String,
+    pub detail: Option<std::string::String>,
+    /// The two answers: label, and whether it loses something.
+    pub choices: [(&'static str, bool); 2],
+    pub selection: usize,
+    pub danger: bool,
+    /// What B does, in the footer.
+    pub back: &'static str,
+}
+
+/// The question `ask` drew last, and when.
+static ASKED: std::sync::Mutex<Option<(Question, u64)>> = std::sync::Mutex::new(None);
+
+/// The question shrinking away, and since when.
+static LEAVING: std::sync::Mutex<Option<(Question, u64)>> = std::sync::Mutex::new(None);
+
+/// Ask `q` over a page that stays put: it grows in on its own timeline (`key`,
+/// one per question) and is kept for its shrink (`settle`). For the questions
+/// that answer back onto the page they were asked over: the pause's profile
+/// delete, a source's history delete, the extraction's stop. They popped in and
+/// vanished in one frame, or did not pop at all. A game's options keep their
+/// own (`options_panel`), which also shrinks the cover picker.
+pub(crate) fn ask(backend: &mut SwitchRenderBackend, key: u32, q: Question) {
+    if let Ok(mut g) = LEAVING.lock() {
+        *g = None;
+    }
+    backend.set_ui_modal_scale(dialog_pop_scale(key));
+    backend.draw_question(&q);
+    backend.clear_ui_transform();
+    let now = unsafe { ruffle_tick_now() };
+    if let Ok(mut g) = ASKED.lock() {
+        *g = Some((q, now));
+    }
+}
+
+/// On a frame of a page whose question is not up: the one answered a moment
+/// ago shrinks away over it, 110 ms accelerating away like a window's close.
+/// True while it is still shrinking.
+pub(crate) fn settle(backend: &mut SwitchRenderBackend) -> bool {
+    // The next question pops in again.
+    dialog_pop_scale(0);
+    let now = unsafe { ruffle_tick_now() };
+    let freq = unsafe { ruffle_tick_freq() }.max(1);
+    // Drawn a few frames ago at most: the question that has just gone. An
+    // older one was left with its page, which came back since.
+    if let Some((q, tick)) = ASKED.lock().ok().and_then(|mut g| g.take()) {
+        if now.saturating_sub(tick) < freq / 10 {
+            if let Ok(mut g) = LEAVING.lock() {
+                *g = Some((q, now));
+            }
+        }
+    }
+    let Some((q, start)) = LEAVING.lock().ok().and_then(|g| g.clone()) else {
+        return false;
+    };
+    let t = now.saturating_sub(start) as f32 * 1000.0 / freq as f32 / 110.0;
+    if t >= 1.0 {
+        if let Ok(mut g) = LEAVING.lock() {
+            *g = None;
+        }
+        return false;
+    }
+    // It takes no taps on its way out.
+    let kind = ui_screen_kind();
+    set_ui_screen_kind(0);
+    backend.set_ui_modal_scale(1.0 - t * t);
+    backend.draw_question(&q);
+    backend.clear_ui_transform();
+    set_ui_screen_kind(kind);
+    true
+}
+
 impl SwitchRenderBackend {
     /// A question with its answers side by side along the bottom, the way the
     /// console asks: an icon, the question, what it will do, optionally the
@@ -66,6 +144,12 @@ impl SwitchRenderBackend {
         }
         self.fill_screen_dim(if danger { MODAL_DIM_DANGER } else { kit::theme::col::SCRIM });
         self.confirm_window(icon, title, body, None, 5, detail, choices, selection, danger, back, 0.0);
+    }
+
+    /// `draw_confirm` for a `Question`.
+    pub(crate) fn draw_question(&mut self, q: &Question) {
+        let choices = q.choices.map(|(label, destructive)| Choice { label, destructive });
+        self.draw_confirm(q.icon, &q.title, &q.body, q.detail.as_deref(), &choices, q.selection, q.danger, q.back);
     }
 
     /// The page FlashNX shows when it was opened from the Album: the question

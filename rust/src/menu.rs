@@ -603,6 +603,10 @@ static PENDING_NET: std::sync::Mutex<Option<(PendingNet, bool)>> = std::sync::Mu
 /// The screen the deferred flow started from, drawn under its loading card.
 static LOADING_FROM: std::sync::Mutex<Option<Screen>> = std::sync::Mutex::new(None);
 
+/// The pop key of the pause's delete question (`render::ask`), apart from
+/// the options panel's 1 to 5.
+const QUESTION_KEY_DELETE: u32 = 12;
+
 /// What the pending flow is doing, for its loading card: set when it is
 /// queued and kept while it runs, as the launcher's `NET_LOADING_LABEL`. It
 /// was read from the queue, which the flow leaves when it starts: since the
@@ -2280,22 +2284,22 @@ pub fn draw_page(backend: &mut SwitchRenderBackend, now: u64) {
                 .ok()
                 .and_then(|s| s.matches.get(profile_idx).map(|m| profile_name(&m.profile)))
                 .unwrap_or_default();
-            use crate::backend::render::{Choice, Icon};
-            backend.set_ui_modal_scale(crate::backend::render::dialog_pop_scale(2));
-            backend.draw_confirm(
-                Icon::Trash,
-                lc.profile_del_confirm,
-                u.profile_del_body,
-                Some(&name),
-                &[
-                    Choice { label: u.cancel, destructive: false },
-                    Choice { label: lc.opt_delete, destructive: true },
-                ],
-                selection,
-                true,
-                u.cancel,
+            // Its own pop key: it shared 2 with the library's, and nothing in
+            // game set it back, so it popped in the first time only.
+            crate::backend::render::ask(
+                backend,
+                QUESTION_KEY_DELETE,
+                crate::backend::render::Question {
+                    icon: crate::backend::render::Icon::Trash,
+                    title: lc.profile_del_confirm.to_string(),
+                    body: u.profile_del_body.to_string(),
+                    detail: Some(name),
+                    choices: [(u.cancel, false), (lc.opt_delete, true)],
+                    selection,
+                    danger: true,
+                    back: u.cancel,
+                },
             );
-            backend.clear_ui_transform();
         }
         Screen::Preview { profile_idx } => {
             let (rows, name) = TOUCHES
@@ -2331,6 +2335,11 @@ pub fn draw_page(backend: &mut SwitchRenderBackend, now: u64) {
             let hints = [(&[Btn::A][..], u.restore), (&[Btn::B][..], u.back)];
             draw_diff_page(backend, &crumbs, title, None, &rows, &hints);
         }
+    }
+    // The delete question just answered (Annuler, or Supprimer under the
+    // loading card) shrinks away over the list instead of vanishing.
+    if !matches!(screen, Screen::DeleteConfirm { .. }) {
+        crate::backend::render::settle(backend);
     }
     if loading {
         backend.draw_loading_card_in_game(pending_label(), now);
