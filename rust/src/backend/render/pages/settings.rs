@@ -753,18 +753,20 @@ impl SwitchRenderBackend {
         current_caption: &str,
     ) -> (std::vec::Vec<(f32, f32, f32, f32)>, f32) {
         const COLS: usize = 3;
-        const TW: f32 = 250.0;
         const TH: f32 = 88.0;
         const GX: f32 = 16.0;
         const GY: f32 = 12.0;
         const CHIP_W: f32 = 34.0;
         const CHIP_H: f32 = 22.0;
+        // Three across the whole pane, like the layout cards of Bibliothèque:
+        // fixed at 250 they stopped 46 px short of every block's right edge.
+        let tw = ((PANE_W - (COLS - 1) as f32 * GX) / COLS as f32).floor();
         let pos = |i: usize| -> (f32, f32) {
-            (PANE_X + (i % COLS) as f32 * (TW + GX), top + (i / COLS) as f32 * (TH + GY))
+            (PANE_X + (i % COLS) as f32 * (tw + GX), top + (i / COLS) as f32 * (TH + GY))
         };
         for i in 0..langs.len() {
             let (x, y) = pos(i);
-            self.kit_rrect(x, y, TW, TH, radius::TILE, col::PANEL);
+            self.kit_rrect(x, y, tw, TH, radius::TILE, col::PANEL);
         }
         if let Some(f) = focus.filter(|f| *f < langs.len()) {
             let now = unsafe { ruffle_tick_now() };
@@ -773,9 +775,9 @@ impl SwitchRenderBackend {
             let hy = glide_y(fy, GLIDE_KEY_LANG, now);
             let a = focus_alpha(OWNER_LANG);
             if a > 0.0 {
-                self.kit_focus_pill_alpha(hx, hy, TW, TH, a);
+                self.kit_focus_pill_alpha(hx, hy, tw, TH, a);
             }
-            focus_report(OWNER_LANG, (fx, fy, TW, TH), radius::ROW, 1.0);
+            focus_report(OWNER_LANG, (fx, fy, tw, TH), radius::ROW, 1.0);
         }
         let mut cells = std::vec::Vec::with_capacity(langs.len());
         for (i, (code, name, in_ui)) in langs.iter().enumerate() {
@@ -787,7 +789,7 @@ impl SwitchRenderBackend {
             let cw = self.kit_measure(code, size::CAPTION);
             self.kit_text_mid((chip_x + (CHIP_W - cw) * 0.5).round(), cy, size::CAPTION, code, col::PILL_INK);
             let nx = chip_x + CHIP_W + 14.0;
-            let nmax = x + TW - 14.0 - nx;
+            let nmax = x + tw - 14.0 - nx;
             let n = self.kit_fit(name, size::ROW, nmax);
             if i == active {
                 self.kit_text_mid(nx, cy - 10.0, size::ROW, &n, col::TEXT);
@@ -803,7 +805,7 @@ impl SwitchRenderBackend {
             } else {
                 self.kit_text_mid(nx, cy, size::ROW, &n, if lit { col::TEXT } else { col::TEXT2 });
             }
-            cells.push((x, y, TW, TH));
+            cells.push((x, y, tw, TH));
         }
         let rows = langs.len().div_ceil(COLS).max(1);
         (cells, top + rows as f32 * TH + (rows - 1) as f32 * GY)

@@ -654,7 +654,7 @@ pub(crate) fn draw_options_family(
     if let Ok(mut g) = QUESTION_GHOST.lock() {
         if dialog_key != 0 {
             *g = None;
-        } else if recent && matches!(prev, 1..=4) && slide.is_none() {
+        } else if recent && matches!(prev, 1..=5) && slide.is_none() {
             *g = Some(now);
             GHOST_KEY.store(prev, core::sync::atomic::Ordering::Relaxed);
         }
