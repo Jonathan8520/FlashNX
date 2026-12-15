@@ -679,8 +679,17 @@ fn fetch_index() -> std::vec::Vec<IndexEntry> {
             .unwrap_or_default();
     }
     // Fetch via the GitHub API (fresh; raw.githubusercontent lags new commits).
-    take_index(gh_api_fetch_text("index.json", 256 * 1024))
+    take_index(gh_api_fetch_text("index.json", INDEX_CAP))
 }
+
+/// The most the index's API answer may weigh. The contents API serves a file
+/// of at most 1 MB this way (past it `content` comes back empty), and its
+/// answer is that file in base64 plus a few fields: 1.40 times the file,
+/// measured on the live index (35 559 bytes in, 49 854 out, 2026-12-15). So
+/// 1.5 MiB holds the largest index GitHub will ever send here, about 3 900
+/// profiles. It was 256 KiB, about 720 profiles: a cap the versions already
+/// installed keep, and past which they lose the whole catalog at once.
+const INDEX_CAP: usize = 1536 * 1024;
 
 /// The catalog index's text (or its failure) into the session's cache.
 fn take_index(text: Option<std::string::String>) -> std::vec::Vec<IndexEntry> {
