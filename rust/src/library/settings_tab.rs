@@ -1549,15 +1549,19 @@ fn profile_pane(
         y
     };
     // The whole catalog, every player's: what sharing adds to, and what a
-    // player who never shared can already find in the pickers. Only once it
-    // is in; the figures above already say when it will not come.
-    if let Some(s) = stats.filter(|s| s.total > 0) {
+    // player who never shared can already find in the pickers. There from the
+    // first frame, its figures "…" until the catalog is in, as the block above:
+    // drawn only once they came, it sprang up under the eyes (Jonathan,
+    // 2026-12-23). Left out when the catalog will not come, for the note
+    // saying so (no room for both above the footer).
+    if !gone {
         let count = |n: usize| crate::backend::render::imp_count(n as u64);
-        let (total, games, players) = (count(s.total), count(s.games), count(s.players));
+        let figures = stats.map(|s| [count(s.total), count(s.games), count(s.players)]);
+        let figure = |i: usize| figures.as_ref().map_or(unknown(false), |f| f[i].as_str());
         let rows = [
-            Row::new(Icon::Share, u.community_profiles).value(&total),
-            Row::new(Icon::Gamepad, u.community_games).value(&games),
-            Row::new(Icon::Users, u.community_players).value(&players),
+            Row::new(Icon::Share, u.community_profiles).value(figure(0)),
+            Row::new(Icon::Gamepad, u.community_games).value(figure(1)),
+            Row::new(Icon::Users, u.community_players).value(figure(2)),
         ];
         let y = b.settings_caption(y + 26.0, u.community_title);
         // Rows to read, the cursor never on them: closer together, as About's
@@ -1628,11 +1632,13 @@ fn drive_share_figures() -> FiguresView {
         stats: None,
     });
     // Back on the section (or the first time): everything gathered again, but
-    // never while a request is still out, whose slot must be collected.
+    // never while a request is still out, whose slot must be collected. The
+    // figures already shown stay until the new ones come: dropped, every row
+    // went back to "…" and the community block blinked out for a frame or two
+    // on each return, even with all of it cached.
     let idle = f.index_slot < 0 && f.counts_slot < 0;
     if f.last_seen == 0 || (now.saturating_sub(f.last_seen) > away && idle) {
         f.net = FiguresNet::Start;
-        f.stats = None;
     }
     f.last_seen = now;
     match f.net {
