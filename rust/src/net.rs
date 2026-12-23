@@ -633,6 +633,53 @@ pub(crate) fn tick_post_async(id: i32, cap: usize) -> Option<GetPoll> {
     }
 }
 
+/// A game's missing file asked of the request thread while the game plays
+/// (`backend::navigator`, the Wayback Machine): started here, then polled from
+/// the frames with `game_get_poll`, never waited on. None offline, or when the
+/// thread could not start.
+pub(crate) fn game_get_start(url: &str) -> Option<i32> {
+    if offline() {
+        return None;
+    }
+    let url_c = cstr(url);
+    let id = unsafe { https_job_start(0, url_c.as_ptr() as *const c_char, core::ptr::null()) };
+    (id > 0).then_some(id)
+}
+
+/// Where a `game_get_start` request is.
+pub(crate) enum GamePoll {
+    Pending,
+    Done(std::vec::Vec<u8>),
+    /// Refused by the server, too big, or lost on the way: the cause is in the log.
+    Failed,
+    /// Another request took the thread (a profile asked from the pause): ask again.
+    Superseded,
+}
+
+pub(crate) fn game_get_poll(id: i32, cap: usize) -> GamePoll {
+    match unsafe { https_job_poll(id) } {
+        0 => GamePoll::Pending,
+        1 => {
+            let mut buf = std::vec![0u8; cap + 1];
+            let n = unsafe { https_job_take(id, buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+            if n < 0 {
+                return GamePoll::Failed;
+            }
+            buf.truncate(n as usize);
+            GamePoll::Done(buf)
+        }
+        -4 => GamePoll::Superseded,
+        _ => GamePoll::Failed,
+    }
+}
+
+/// Drop a `game_get_start` request if it is still the thread's one.
+pub(crate) fn game_get_cancel(id: i32) {
+    if unsafe { https_job_poll(id) } != -4 {
+        unsafe { https_job_cancel() };
+    }
+}
+
 // ── Async thumbnail GET (cover/logo grids) ─────────────────────────────────
 
 /// Start an async thumbnail GET in a free pool slot (covers download in

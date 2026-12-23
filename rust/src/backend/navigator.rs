@@ -122,6 +122,235 @@ pub fn reset_parked_failures() {
     if let Ok(mut parked) = PARKED.lock() {
         parked.clear();
     }
+    // The Wayback Machine too: a file the previous game asked for is asked
+    // again by this one if it wants it, and a request still on its way is
+    // nobody's any more.
+    if let Ok(mut tried) = WAYBACK_TRIED.lock() {
+        *tried = None;
+    }
+    let job = WAYBACK_JOB.swap(0, core::sync::atomic::Ordering::Relaxed);
+    if job != 0 {
+        crate::net::game_get_cancel(job);
+    }
+}
+
+/// Wake `cx` at the next frame (`wake_due_failures`), for a future that waits
+/// on something the frame loop does not know about.
+fn park_until_next_frame(cx: &core::task::Context<'_>) {
+    if let Ok(mut parked) = PARKED.lock() {
+        let waker = cx.waker().clone();
+        if !parked.iter().any(|p| p.waker.will_wake(&waker)) {
+            parked.push(ParkedFailure { due_tick: now_ticks(), waker });
+        }
+    }
+}
+
+// ── The Wayback Machine, for a file the Flashpoint mirror lacks (#165) ───────
+//
+// A Flashpoint game can lack a file nobody noticed when it was archived:
+// Extreme Pamplona's GameZIP holds the main movie only, the mirror has 23 of
+// the 24 files it loads, and the one missing (`content/sounds_all.swf`) is the
+// one its loader waits for, so the game stays on its loading bar for ever. The
+// Internet Archive's Wayback Machine captured it in 2023, as it captured most
+// of the sites these games were played on.
+//
+// Asked AFTER the card and the mirror, only for a Flashpoint game (the same
+// `htdocs_proxy` gate as the mirror: a player's own .swf never goes on the
+// network), only for a static file of the kinds a game loads, once per file
+// and game, eight files at most. Never waited on: the Wayback Machine takes 3
+// to 9 s to answer, hit or miss (measured 2026-12-23), so the request runs on
+// net.cpp's request thread while the game goes on, and the game gets the file,
+// or its "not found", when it arrives, as from a real server. A file found is
+// kept in the game's tree like a mirror one, so the next launch reads it from
+// the card. Marker `wayback.off`.
+
+static WAYBACK_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+/// `host + path` already asked of the Wayback Machine for this game.
+static WAYBACK_TRIED: std::sync::Mutex<Option<std::collections::HashSet<std::string::String>>> =
+    std::sync::Mutex::new(None);
+/// The request on its way (its `net::game_get_start` id), 0 when none: one at
+/// a time, the request thread runs one.
+static WAYBACK_JOB: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+/// The largest file asked for, as from the mirror.
+const WAYBACK_CAP: usize = 16 * 1024 * 1024;
+
+pub fn set_wayback(on: bool) {
+    WAYBACK_ON.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// A file a game loads, by its extension: what an archive can hold. Scripts
+/// (`.php`, `.aspx`...) and pages are answers a server made up, never kept as
+/// such; `crossdomain.xml` is a policy file the game does not need.
+fn wayback_kind(url: &Url) -> Option<std::string::String> {
+    let leaf = url.path_segments()?.filter(|s| !s.is_empty()).last()?.to_ascii_lowercase();
+    if leaf == "crossdomain.xml" {
+        return None;
+    }
+    let ext = leaf.rsplit_once('.')?.1.to_string();
+    const KINDS: &[&str] = &["swf", "xml", "png", "jpg", "jpeg", "gif", "mp3", "wav", "flv", "txt", "json"];
+    KINDS.contains(&ext.as_str()).then_some(ext)
+}
+
+/// Whether to ask the Wayback Machine for `url` now: its kind, not a profile
+/// picture (no archive keeps them), online, and not asked yet for this game.
+/// Marks it asked.
+fn wayback_wanted(url: &Url) -> Option<std::string::String> {
+    if !WAYBACK_ON.load(core::sync::atomic::Ordering::Relaxed) || is_profile_picture(url) {
+        return None;
+    }
+    let kind = wayback_kind(url)?;
+    if crate::net::offline() {
+        return None;
+    }
+    let key = std::format!("{}{}", url.host_str()?, url.path());
+    let mut tried = WAYBACK_TRIED.lock().ok()?;
+    let tried = tried.get_or_insert_with(std::collections::HashSet::new);
+    // The requests go one at a time and take seconds each: a game that asks
+    // for dozens of absent files would wait minutes for the last. The few a
+    // game is missing in practice (one for Extreme Pamplona) fit well within.
+    if tried.len() >= WAYBACK_PER_GAME {
+        return None;
+    }
+    tried.insert(key).then_some(kind)
+}
+
+/// Files asked of the Wayback Machine per game, at most.
+const WAYBACK_PER_GAME: usize = 8;
+
+/// What came back is the file and not a page about it: a capture can be the
+/// site's own "not found" page served with a 200.
+fn wayback_plausible(kind: &str, bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64)];
+    match kind {
+        "swf" => head.starts_with(b"FWS") || head.starts_with(b"CWS") || head.starts_with(b"ZWS"),
+        "png" => head.starts_with(b"\x89PNG"),
+        "jpg" | "jpeg" => head.starts_with(&[0xFF, 0xD8]),
+        "gif" => head.starts_with(b"GIF8"),
+        _ => {
+            let text = std::string::String::from_utf8_lossy(head).trim_start().to_ascii_lowercase();
+            !bytes.is_empty() && !text.starts_with("<!doctype html") && !text.starts_with("<html")
+        }
+    }
+}
+
+/// One file asked of the Wayback Machine (see above).
+struct WaybackFetch {
+    /// The URL the game asked for, as its answer carries it.
+    resolved: std::string::String,
+    /// The Wayback Machine's address for it: the original bytes (`id_`) of its
+    /// capture nearest to now.
+    wayback: std::string::String,
+    kind: std::string::String,
+    /// Where a mirror file of the same URL is kept in the game's tree.
+    cache_path: PathBuf,
+    /// The request's id once started, 0 before.
+    job: i32,
+    started: u64,
+    restarts: u8,
+}
+
+impl WaybackFetch {
+    fn not_found(&self, why: &str) -> ErrorResponse {
+        tracing::warn!("sidecar: the Wayback Machine has no {} ({})", self.resolved, why);
+        create_specific_fetch_error(
+            "Sidecar file not found",
+            &self.resolved,
+            std::io::Error::new(std::io::ErrorKind::NotFound, "not on the Wayback Machine"),
+        )
+    }
+
+    fn release(&mut self) {
+        if self.job != 0 {
+            let _ = WAYBACK_JOB.compare_exchange(
+                self.job,
+                0,
+                core::sync::atomic::Ordering::Relaxed,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+            self.job = 0;
+        }
+    }
+}
+
+impl core::future::Future for WaybackFetch {
+    type Output = Result<Box<dyn SuccessResponse>, ErrorResponse>;
+
+    fn poll(
+        mut self: core::pin::Pin<&mut Self>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<Self::Output> {
+        use core::sync::atomic::Ordering;
+        if self.job == 0 {
+            // Another file's request still on its way: this one waits its turn.
+            if WAYBACK_JOB.load(Ordering::Relaxed) != 0 {
+                park_until_next_frame(cx);
+                return core::task::Poll::Pending;
+            }
+            let Some(id) = crate::net::game_get_start(&self.wayback) else {
+                return core::task::Poll::Ready(Err(self.not_found("request not started")));
+            };
+            WAYBACK_JOB.store(id, Ordering::Relaxed);
+            self.job = id;
+            if self.started == 0 {
+                self.started = now_ticks();
+            }
+            park_until_next_frame(cx);
+            return core::task::Poll::Pending;
+        }
+        match crate::net::game_get_poll(self.job, WAYBACK_CAP) {
+            crate::net::GamePoll::Pending => {
+                park_until_next_frame(cx);
+                core::task::Poll::Pending
+            }
+            crate::net::GamePoll::Superseded => {
+                // A profile asked from the pause took the request thread: ask
+                // again once it is free, a few times at most.
+                self.release();
+                self.restarts += 1;
+                if self.restarts > 3 {
+                    return core::task::Poll::Ready(Err(self.not_found("request superseded")));
+                }
+                park_until_next_frame(cx);
+                core::task::Poll::Pending
+            }
+            crate::net::GamePoll::Failed => {
+                self.release();
+                core::task::Poll::Ready(Err(self.not_found("not captured")))
+            }
+            crate::net::GamePoll::Done(bytes) => {
+                self.release();
+                if !wayback_plausible(&self.kind, &bytes) {
+                    return core::task::Poll::Ready(Err(self.not_found("the capture is not the file")));
+                }
+                let ms = (now_ticks().saturating_sub(self.started)).saturating_mul(1000)
+                    / unsafe { ruffle_tick_freq() }.max(1);
+                tracing::info!(
+                    "sidecar: {} served from the Wayback Machine ({} bytes, {} ms)",
+                    self.resolved,
+                    bytes.len(),
+                    ms
+                );
+                if let Some(p) = self.cache_path.to_str() {
+                    crate::sources::gamezip::write_sidecar_abs(p, &bytes);
+                }
+                let resp: Box<dyn SuccessResponse> = Box::new(SidecarResponse {
+                    url: self.resolved.clone(),
+                    bytes: Some(bytes),
+                });
+                core::task::Poll::Ready(Ok(resp))
+            }
+        }
+    }
+}
+
+impl Drop for WaybackFetch {
+    fn drop(&mut self) {
+        // A load dropped on the way (the movie closed): its request goes too.
+        if self.job != 0 && WAYBACK_JOB.load(core::sync::atomic::Ordering::Relaxed) == self.job {
+            crate::net::game_get_cancel(self.job);
+        }
+        self.release();
+    }
 }
 
 /// A fetch error delivered `FAIL_LATENCY_MS` from now instead of instantly.
@@ -1212,6 +1441,26 @@ impl NavigatorBackend for SidecarNavigator {
                             bytes: Some(b),
                         });
                         return async_return(Ok(resp));
+                    }
+                }
+                // Last of all, the Wayback Machine, without waiting for it
+                // (see `WaybackFetch`): Extreme Pamplona's one file the mirror
+                // lacks (#165).
+                if self.htdocs_proxy {
+                    let mut original = resolved.clone();
+                    original.set_query(None);
+                    original.set_fragment(None);
+                    if let Some(kind) = wayback_wanted(&original) {
+                        tracing::info!("sidecar: {} asked of the Wayback Machine", resolved);
+                        return Box::pin(WaybackFetch {
+                            resolved: resolved.to_string(),
+                            wayback: std::format!("https://web.archive.org/web/2id_/{original}"),
+                            kind,
+                            cache_path: host_path.clone(),
+                            job: 0,
+                            started: 0,
+                            restarts: 0,
+                        });
                     }
                 }
                 // Say what the tree actually holds, not just which four paths we

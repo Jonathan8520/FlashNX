@@ -2253,6 +2253,13 @@ pub extern "C" fn ruffle_init() -> c_int {
     if !track_mirror {
         log(b"navigator: trackmirror.off present -> Playtomic and repeat misses go to the mirror\n\0");
     }
+    // `sdmc:/switch/FlashNX/wayback.off`: a file the Flashpoint mirror lacks is
+    // not asked of the Wayback Machine (`backend::navigator`, #165).
+    let wayback = !backend::render::marker_present("wayback.off");
+    crate::backend::navigator::set_wayback(wayback);
+    if !wayback {
+        log(b"navigator: wayback.off present -> files the mirror lacks are not asked of the Wayback Machine\n\0");
+    }
     // `sdmc:/switch/FlashNX/maskfix.off`: masks as upstream Ruffle draws and
     // picks them (filters kept in a mask, no clicks inside a clip layer).
     let mask_fixes = !backend::render::marker_present("maskfix.off");
