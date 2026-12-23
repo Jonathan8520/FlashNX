@@ -3367,6 +3367,21 @@ fn render_frame_with_dt(dt: FloatDuration) {
     let t0 = unsafe { ruffle_tick_now() };
     player.tick(dt);
     let t1 = unsafe { ruffle_tick_now() };
+    // A script held inside this tick (the pause opened in it, the console
+    // suspending FlashNX under it: `script_hook`) is out of getTimer() and of
+    // the timeout. Out of the frame's measures too, or the FPS counter, the
+    // heartbeat a bug report keeps and OVERCLOCK: AUTO would read a frame
+    // spent a minute in the HOME menu as a game at 0 fps.
+    let held_reset = || {
+        let held = HELD_FRAME_TICKS.swap(0, Ordering::Relaxed);
+        if held > 0 {
+            crate::backend::render::fps_window_reset();
+            crate::backend::render::heartbeat_window_reset();
+            crate::clock_auto::window_reset();
+        }
+        held
+    };
+    let held_tick = held_reset();
     // FPS counter (#111). Sampled here because this is the one place that holds
     // both halves of the answer: the tick that just ran, and the movie's own
     // declared rate. Sampled whether the counter is shown or not (a few relaxed
@@ -3418,8 +3433,10 @@ fn render_frame_with_dt(dt: FloatDuration) {
     }
     player.render();
     let t2 = unsafe { ruffle_tick_now() };
-    let tick_dt = t1.saturating_sub(t0);
-    let render_dt = t2.saturating_sub(t1);
+    // The render handlers run scripts too (`Event.RENDER`).
+    let held_render = held_reset();
+    let tick_dt = t1.saturating_sub(t0).saturating_sub(held_tick);
+    let render_dt = t2.saturating_sub(t1).saturating_sub(held_render);
     TICK_TICKS_ACCUM.fetch_add(tick_dt, Ordering::Relaxed);
     RENDER_TICKS_ACCUM.fetch_add(render_dt, Ordering::Relaxed);
     TICK_TICKS_MAX.fetch_max(tick_dt, Ordering::Relaxed);
@@ -3721,8 +3738,85 @@ pub extern "C" fn ruffle_take_frozen_request() -> c_int {
     FROZEN_REQUEST.swap(0, std::sync::atomic::Ordering::Relaxed) as c_int
 }
 
+/// Two calls of the script hook this far apart are the console having
+/// suspended FlashNX under the script (HOME menu, sleep), not the script: the
+/// hook comes every 2 000 AVM1 actions or 10 000 AVM2 ops, well under a
+/// millisecond apart. The game loop's bar between two frames (main.cpp):
+/// nobody comes back from the HOME menu sooner.
+const SUSPENDED_AFTER_US: u64 = 3_000_000;
+/// The tick the script hook last returned on, for that gap.
+static HOOK_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Ticks a script was held (the pause opened inside a frame, the console
+/// suspending FlashNX under it) that Ruffle took out of the timeout and of
+/// getTimer(). Twice, for the two that measure the time themselves: the
+/// frame's own measures (`ruffle_render_frame_dt`), and the game loop, which
+/// hides any long gap between two frames from getTimer() on its own
+/// (`ruffle_take_held_ticks`).
+static HELD_FRAME_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HELD_LOOP_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The ticks a script was held since the last call (`HELD_LOOP_TICKS`), for
+/// the game loop to take out of the time it measured between two frames.
+/// Called, the answer dropped, where the loop restarts its clock with a new
+/// Player.
+#[no_mangle]
+pub extern "C" fn ruffle_take_held_ticks() -> u64 {
+    HELD_LOOP_TICKS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Ruffle asks this from inside a running script, where it checks the timeout
 /// (`ruffle_core::set_script_hook`), with how long the frame has run.
+///
+/// The HOME menu and sleep suspend FlashNX wherever it is, in the middle of a
+/// script too, and the console's clock goes on: back from almost two minutes
+/// in the HOME menu, Fireboy and Watergirl 2's frame had "run" for 110 s and
+/// the timeout ended its script (2026-11-19). A gap that long since the last
+/// call, with the watch thread stopped as well (`flashnx_suspended_since`), is
+/// held time, like the pause's: neither the script's (its timeout, and the
+/// half second, the spinner, the heap check below) nor the movie's (Ruffle
+/// takes it out of getTimer() too).
+fn script_hook(
+    elapsed: core::time::Duration,
+    renderer: &mut dyn ruffle_render::backend::RenderBackend,
+) -> (bool, core::time::Duration) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let freq = unsafe { ruffle_tick_freq() }.max(1);
+    let now = unsafe { ruffle_tick_now() };
+    // Since the last call in this update, or since the update began.
+    let since_us = (now.saturating_sub(HOOK_LAST.load(Relaxed)).saturating_mul(1_000_000) / freq)
+        .min(elapsed.as_micros() as u64);
+    extern "C" {
+        fn flashnx_suspended_since(since: u64) -> c_int;
+    }
+    let since_ticks = since_us.saturating_mul(freq) / 1_000_000;
+    let suspended = if since_us < SUSPENDED_AFTER_US {
+        core::time::Duration::ZERO
+    } else if unsafe { flashnx_suspended_since(now.saturating_sub(since_ticks)) } != 0 {
+        log_str(&std::format!(
+            "applet: FlashNX was suspended {} ms inside a frame (HOME menu or sleep), not counted as the script's time nor the game's\n",
+            since_us / 1000
+        ));
+        core::time::Duration::from_micros(since_us)
+    } else {
+        // One native call that long (a decoding, a big save written): the
+        // script's own time, counted as before.
+        log_str(&std::format!("script: {} ms in one call without a check\n", since_us / 1000));
+        core::time::Duration::ZERO
+    };
+    let (stop, held) = script_hook_inner(elapsed.saturating_sub(suspended), renderer);
+    let held = held + suspended;
+    HOOK_LAST.store(unsafe { ruffle_tick_now() }, Relaxed);
+    // Ruffle takes it out of its clocks only when the script goes on.
+    if !stop && !held.is_zero() {
+        let ticks = (held.as_micros() as u64).saturating_mul(freq) / 1_000_000;
+        HELD_FRAME_TICKS.fetch_add(ticks, Relaxed);
+        HELD_LOOP_TICKS.fetch_add(ticks, Relaxed);
+    }
+    (stop, held)
+}
+
+/// The script hook proper (`script_hook`), with the time the console
+/// suspended FlashNX already out of `elapsed`.
 ///
 /// The game loop draws the pause between two frames, and a frame can last a
 /// minute: a loading, a calculation, a preloader stuck in its work (Super
@@ -3733,7 +3827,7 @@ pub extern "C" fn ruffle_take_frozen_request() -> c_int {
 /// dialog. Resume lets it carry on where it was, and the time spent paused is
 /// not counted toward its timeout; Quit and Restart stop it, as the timeout
 /// would, then the loop does the rest once the frame ends.
-fn script_hook(
+fn script_hook_inner(
     elapsed: core::time::Duration,
     renderer: &mut dyn ruffle_render::backend::RenderBackend,
 ) -> (bool, core::time::Duration) {

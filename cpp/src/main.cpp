@@ -47,11 +47,23 @@ extern "C" uint64_t flashnx_prev_period_ticks(void) { return g_prev_period_ticks
 static Thread            s_minus_thread;
 static std::atomic<bool> s_minus_running{false};
 static std::atomic<bool> s_minus_pressed{false};
+// This thread's own turns, for the script hook to tell the console suspending
+// FlashNX (HOME menu, sleep: every thread stops) from a script's one long
+// native call (this thread goes on meanwhile): the tick of its last turn, and
+// of the last turn that came after a stop of over a second.
+static std::atomic<uint64_t> s_watch_last{0};
+static std::atomic<uint64_t> s_watch_gap_end{0};
 
 static void minus_watch_entry(void*) {
     PadState wpad;
     padInitializeDefault(&wpad);
     while (s_minus_running.load(std::memory_order_relaxed)) {
+        const uint64_t now = armGetSystemTick();
+        const uint64_t prev = s_watch_last.load(std::memory_order_relaxed);
+        if (prev != 0 && now - prev > armGetSystemTickFreq()) {
+            s_watch_gap_end.store(now, std::memory_order_relaxed);
+        }
+        s_watch_last.store(now, std::memory_order_relaxed);
         // Through the turn of a lone Joy-Con (issue #128): a right one's +
         // is its `-`.
         flashnx_pad_update(&wpad, PAD_FLAG_PLAYER1);
@@ -66,6 +78,8 @@ static void minus_watch_entry(void*) {
 static void minus_watch_start(void) {
     if (s_minus_running.load()) return;
     s_minus_pressed.store(false);
+    s_watch_last.store(0);
+    s_watch_gap_end.store(0);
     s_minus_running.store(true);
     Result rc = threadCreate(&s_minus_thread, minus_watch_entry, nullptr, nullptr, 16 * 1024, 0x2C, 2);
     if (R_FAILED(rc)) {
@@ -84,6 +98,19 @@ static void minus_watch_stop(void) {
     if (!s_minus_running.exchange(false)) return;
     threadWaitForExit(&s_minus_thread);
     threadClose(&s_minus_thread);
+}
+
+// For the script hook (`script_hook`, lib.rs), which has seen a script go
+// seconds without a check since `since`: 1 when the console suspended FlashNX
+// meanwhile. The watch thread then stopped as well: it has not run for a
+// second (the game thread woke first), or its first turn after came after
+// `since`. Without the thread (it failed to start), 1: the gap alone decides.
+extern "C" int flashnx_suspended_since(uint64_t since) {
+    if (!s_minus_running.load(std::memory_order_relaxed)) return 1;
+    const uint64_t last = s_watch_last.load(std::memory_order_relaxed);
+    if (last == 0) return 1;
+    if (armGetSystemTick() - last > armGetSystemTickFreq()) return 1;
+    return s_watch_gap_end.load(std::memory_order_relaxed) > since ? 1 : 0;
 }
 
 // ── The pause opened inside a frame that computes ───────────────────────────
@@ -239,6 +266,9 @@ extern "C" void ruffle_redraw_paused_frozen(void);
 // What the pause opened inside a computing frame was left with: 0 Resume (or
 // nothing), 1 Quit, 2 Restart. The script was stopped for 1 and 2.
 extern "C" int  ruffle_take_frozen_request(void);
+// Ticks a script was held inside a frame since the last call, which Ruffle
+// took out of getTimer() (lib.rs).
+extern "C" uint64_t ruffle_take_held_ticks(void);
 // Hide an interval of wall clock from the movie (#87). Frames only advance on
 // the dt we hand to ruffle_render_frame_dt, but getTimer() reads the real
 // clock, so a pause the player never simulated comes back as a jump for any
@@ -1895,10 +1925,18 @@ static void worker_entry(void* arg) {
     // resume path goes through here — pause menu, ECRAN, TOUCHES, in-game
     // keyboard — because `last_tick` is only advanced by a frame that actually
     // ticked, so `now - last_tick` IS the unplayed gap.
+    //
+    // Less what a script was held inside the last frame (the pause opened in
+    // it, the console suspending FlashNX under it), which Ruffle already took
+    // out of getTimer() (`ruffle_take_held_ticks`): twice, and the movie's
+    // clock would run backwards by that much.
     auto resume_after_pause = [&last_tick, tick_freq]() {
         const uint64_t now = ruffle_tick_now();
-        if (tick_freq > 0 && now > last_tick) {
-            ruffle_skip_paused_time(((now - last_tick) * 1000000ULL) / tick_freq);
+        uint64_t gap = now > last_tick ? now - last_tick : 0;
+        const uint64_t held = ruffle_take_held_ticks();
+        gap = gap > held ? gap - held : 0;
+        if (tick_freq > 0 && gap > 0) {
+            ruffle_skip_paused_time((gap * 1000000ULL) / tick_freq);
         }
         last_tick = now;
     };
@@ -2036,6 +2074,7 @@ static void worker_entry(void* arg) {
             if (nav > 0) {
                 recenter_cursor();
                 last_tick = ruffle_tick_now();
+                (void)ruffle_take_held_ticks();
                 continue;
             }
         }
@@ -2730,6 +2769,7 @@ static void worker_entry(void* arg) {
                         // rather than panicking), which is the frozen-animation
                         // failure mode of #100 reachable from any game's menu.
                         last_tick = ruffle_tick_now();
+                        (void)ruffle_take_held_ticks();
                         continue;
                     }
                     case MENU_QUIT:
@@ -2781,6 +2821,7 @@ static void worker_entry(void* arg) {
             // As the pause's own Restart: a new Player, whose clock starts now.
             recenter_cursor();
             last_tick = ruffle_tick_now();
+            (void)ruffle_take_held_ticks();
             continue;
         }
 
@@ -3229,8 +3270,16 @@ static void worker_entry(void* arg) {
         // Compute real elapsed since last iteration → microseconds.
         // tick_freq is ~19.2 MHz on Switch, so this is precise to ~50ns.
         const uint64_t now_tick = ruffle_tick_now();
-        const uint64_t dt_ticks = now_tick - last_tick;
+        uint64_t dt_ticks = now_tick - last_tick;
         last_tick = now_tick;
+        // Less what a script was held inside the last frame, already out of
+        // getTimer() (see resume_after_pause): the HOME menu or sleep under a
+        // script, back after more than three seconds, would otherwise be
+        // hidden a second time below.
+        {
+            const uint64_t held = ruffle_take_held_ticks();
+            dt_ticks = dt_ticks > held ? dt_ticks - held : 0;
+        }
         g_prev_period_ticks = dt_ticks;
         // dt_us = dt_ticks * 1e6 / tick_freq, but avoid overflow on big stalls.
         uint64_t dt_us = (tick_freq > 0)

@@ -937,7 +937,7 @@ index 3bd126464..1a8cb8082 100644
  pub use error::Error;
  pub use flv::FlvValueAvm1Ext;
 diff --git a/core/src/avm1/activation.rs b/core/src/avm1/activation.rs
-index bec5d438f..0259be95e 100644
+index bec5d438f..8b8dd215d 100644
 --- a/core/src/avm1/activation.rs
 +++ b/core/src/avm1/activation.rs
 @@ -29,6 +29,132 @@ use web_time::Instant;
@@ -1109,26 +1109,29 @@ index bec5d438f..0259be95e 100644
      }
  
      /// Run a single action from a given action reader.
-@@ -429,23 +573,79 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -429,7 +573,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
          *self.context.actions_since_timeout_check += 1;
          if *self.context.actions_since_timeout_check >= 2000 {
              *self.context.actions_since_timeout_check = 0;
 -            if self.context.update_start.elapsed() >= self.context.max_execution_duration {
-+            if self.context.update_start.elapsed() >= *self.context.max_execution_duration {
-+                return Err(Error::ExecutionTimeout);
-+            }
 +            // FlashNX: the frontend's pause, opened from here while the frame
-+            // computes (`flashnx_script_hook`). The time it was up is not the
-+            // script's.
++            // computes, and the HOME menu or sleep, the console suspending
++            // FlashNX in the middle of a script (`flashnx_script_hook`). The
++            // time it was held is neither the script's nor the movie's. Asked
++            // before the timeout is checked: a minute in the HOME menu used to
++            // end the script on the way back.
 +            let elapsed = self.context.update_start.elapsed();
 +            let (stop, held) = crate::player::flashnx_script_hook(elapsed, &mut *self.context.renderer);
 +            if stop {
++                return Err(Error::ExecutionTimeout);
++            }
++            self.context.update_start += held;
++            *self.context.start_time += held;
++            if self.context.update_start.elapsed() >= *self.context.max_execution_duration {
                  return Err(Error::ExecutionTimeout);
              }
-+            self.context.update_start += held;
          }
- 
-         if reader.get_ref().as_ptr() as usize >= data.as_ref().as_ptr_range().end as usize {
+@@ -438,14 +595,61 @@ impl<'a, 'gc> Activation<'a, 'gc> {
              //Executing beyond the end of a function constitutes an implicit return.
              Ok(FrameControl::Return(ReturnType::Implicit))
          } else {
@@ -1191,7 +1194,7 @@ index bec5d438f..0259be95e 100644
                  Action::Add => self.action_add(),
                  Action::Add2 => self.action_add_2(),
                  Action::And => self.action_and(),
-@@ -547,7 +747,18 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -547,7 +751,18 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                  Action::WaitForFrame2(action) => self.action_wait_for_frame_2(action, reader),
                  Action::With(action) => self.action_with(action, data),
                  Action::Unknown(action) => self.action_unknown(action),
@@ -1210,7 +1213,7 @@ index bec5d438f..0259be95e 100644
          }
      }
  
-@@ -778,6 +989,8 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -778,6 +993,8 @@ impl<'a, 'gc> Activation<'a, 'gc> {
      }
  
      fn action_call_method(&mut self) -> Result<FrameControl<'gc>, Error<'gc>> {
@@ -1219,7 +1222,7 @@ index bec5d438f..0259be95e 100644
          let method_name = self.context.avm1.pop();
          let object_val = self.context.avm1.pop();
          let num_args = self.context.avm1.pop().coerce_to_u32(self)? as usize;
-@@ -804,6 +1017,10 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -804,6 +1021,10 @@ impl<'a, 'gc> Activation<'a, 'gc> {
              // Call `this[method_name]`.
              object.call_method(method_name, &args, self, ExecutionReason::FunctionCall)?
          };
@@ -1230,7 +1233,7 @@ index bec5d438f..0259be95e 100644
          self.stack_push(result);
  
          self.continue_if_base_clip_exists()
-@@ -1065,12 +1282,18 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -1065,12 +1286,18 @@ impl<'a, 'gc> Activation<'a, 'gc> {
      }
  
      fn action_get_member(&mut self) -> Result<FrameControl<'gc>, Error<'gc>> {
@@ -1249,7 +1252,16 @@ index bec5d438f..0259be95e 100644
          self.stack_push(result);
  
          Ok(FrameControl::Continue)
-@@ -1742,6 +1965,16 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -1121,7 +1348,7 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+         }
+ 
+         let time = Instant::now()
+-            .duration_since(self.context.start_time)
++            .duration_since(*self.context.start_time)
+             .as_millis() as u32;
+         let result = time.wrapping_add(*self.context.time_offset);
+         self.context.avm1.push(result.into());
+@@ -1742,6 +1969,16 @@ impl<'a, 'gc> Activation<'a, 'gc> {
  
      fn action_push(&mut self, action: Push) -> Result<FrameControl<'gc>, Error<'gc>> {
          for value in action.values {
@@ -1266,7 +1278,7 @@ index bec5d438f..0259be95e 100644
              use swf::avm1::types::Value as SwfValue;
              let value = match value {
                  SwfValue::Undefined => Value::Undefined,
-@@ -1768,7 +2001,6 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -1768,7 +2005,6 @@ impl<'a, 'gc> Activation<'a, 'gc> {
              };
              self.stack_push(value); // Needs to handle MovieClipReferences, in case pushing a register
          }
@@ -1274,7 +1286,7 @@ index bec5d438f..0259be95e 100644
      }
  
      fn action_push_duplicate(&mut self) -> Result<FrameControl<'gc>, Error<'gc>> {
-@@ -1907,10 +2139,11 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -1907,10 +2143,11 @@ impl<'a, 'gc> Activation<'a, 'gc> {
              return Ok(FrameControl::Continue);
          }
  
@@ -1289,7 +1301,7 @@ index bec5d438f..0259be95e 100644
              Value::Undefined => {
                  // In SWF6 and below, SetTarget2 on an undefined object resets the target to the base clip
                  if self.swf_version() > 6 {
-@@ -1919,27 +2152,6 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -1919,27 +2156,6 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                      self.set_target_clip(Some(base_clip));
                  }
              }
@@ -1317,7 +1329,7 @@ index bec5d438f..0259be95e 100644
              _ => {
                  let target = target.coerce_to_string(self)?;
                  return self.set_target(&target);
-@@ -2488,6 +2700,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2488,6 +2704,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
              return Ok(Some(o));
          }
  
@@ -1338,7 +1350,7 @@ index bec5d438f..0259be95e 100644
          // Otherwise, we coerce it into a string and try to resolve it as a path.
          // This means that values like `undefined` will resolve to clips with an instance name of
          // `"undefined"`, for example.
-@@ -2717,7 +2943,35 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2717,7 +2947,35 @@ impl<'a, 'gc> Activation<'a, 'gc> {
  
          // Finally! It's a plain old variable name.
          // Resolve using scope chain, as normal.
@@ -1574,7 +1586,7 @@ index 563ffbb03..037b6c0c9 100644
          context: &mut UpdateContext<'gc>,
          object: Object<'gc>,
 diff --git a/core/src/avm2/activation.rs b/core/src/avm2/activation.rs
-index ed1ff3034..bcc56eab6 100644
+index ed1ff3034..b7a605d59 100644
 --- a/core/src/avm2/activation.rs
 +++ b/core/src/avm2/activation.rs
 @@ -57,7 +57,8 @@ pub struct Activation<'a, 'gc: 'a> {
@@ -1897,30 +1909,29 @@ index ed1ff3034..bcc56eab6 100644
                  Op::CallNative {
                      method,
                      num_args,
-@@ -946,12 +1148,21 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -946,7 +1148,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
          *self.context.actions_since_timeout_check += 1;
          if *self.context.actions_since_timeout_check >= 10000 {
              *self.context.actions_since_timeout_check = 0;
 -            if self.context.update_start.elapsed() >= self.context.max_execution_duration {
-+            if self.context.update_start.elapsed() >= *self.context.max_execution_duration {
-                 return Err(
-                     "A script in this movie has taken too long to execute and has been terminated."
-                         .into(),
-                 );
-             }
 +            // FlashNX: the frontend's pause, opened from here while the frame
-+            // computes (`flashnx_script_hook`). The time it was up is not the
-+            // script's.
++            // computes, and the HOME menu or sleep, the console suspending
++            // FlashNX in the middle of a script (`flashnx_script_hook`). The
++            // time it was held is neither the script's nor the movie's. Asked
++            // before the timeout is checked: a minute in the HOME menu used to
++            // end the script on the way back.
 +            let elapsed = self.context.update_start.elapsed();
 +            let (stop, held) = crate::player::flashnx_script_hook(elapsed, &mut *self.context.renderer);
 +            if stop {
 +                return Err("A script in this movie was stopped from the pause.".into());
 +            }
 +            self.context.update_start += held;
-         }
-         Ok(())
-     }
-@@ -2023,6 +2234,10 @@ impl<'a, 'gc> Activation<'a, 'gc> {
++            *self.context.start_time += held;
++            if self.context.update_start.elapsed() >= *self.context.max_execution_duration {
+                 return Err(
+                     "A script in this movie has taken too long to execute and has been terminated."
+                         .into(),
+@@ -2023,6 +2238,10 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                      ((n1 as i64 + n2 as i64) as f64).into()
                  }
              }
@@ -1931,7 +1942,7 @@ index ed1ff3034..bcc56eab6 100644
              (Value::Number(n1), Value::Number(n2)) => (n1 + n2).into(),
              (Value::String(s), value2) => Value::String(AvmString::concat(
                  self.gc(),
-@@ -2072,11 +2287,23 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2072,11 +2291,23 @@ impl<'a, 'gc> Activation<'a, 'gc> {
          Ok(())
      }
  
@@ -1958,7 +1969,7 @@ index ed1ff3034..bcc56eab6 100644
  
          Ok(())
      }
-@@ -2134,8 +2361,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2134,8 +2365,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
  
      fn op_decrement(&mut self) -> Result<(), Error<'gc>> {
          let value = self.pop_stack().coerce_to_number(self)?;
@@ -1969,7 +1980,7 @@ index ed1ff3034..bcc56eab6 100644
  
          Ok(())
      }
-@@ -2151,8 +2379,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2151,8 +2383,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
      fn op_divide(&mut self) -> Result<(), Error<'gc>> {
          let value2 = self.pop_stack().coerce_to_number(self)?;
          let value1 = self.pop_stack().coerce_to_number(self)?;
@@ -1980,7 +1991,7 @@ index ed1ff3034..bcc56eab6 100644
  
          Ok(())
      }
-@@ -2175,8 +2404,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2175,8 +2408,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
  
      fn op_increment(&mut self) -> Result<(), Error<'gc>> {
          let value = self.pop_stack().coerce_to_number(self)?;
@@ -1991,7 +2002,7 @@ index ed1ff3034..bcc56eab6 100644
  
          Ok(())
      }
-@@ -2274,6 +2504,8 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2274,6 +2508,8 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                      ((n1 as i64 - n2 as i64) as f64).into()
                  }
              }
@@ -2000,7 +2011,7 @@ index ed1ff3034..bcc56eab6 100644
              (Value::Number(n1), Value::Number(n2)) => (n1 - n2).into(),
              _ => {
                  let value2 = value2.coerce_to_number(self)?;
-@@ -2288,10 +2520,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
+@@ -2288,10 +2524,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
      }
  
      fn op_subtract_i(&mut self) -> Result<(), Error<'gc>> {
@@ -8798,6 +8809,19 @@ index 0137e9084..e28a68870 100644
 +
 +    Ok(edit_text.flashnx_fte_metrics().1.into())
 +}
+diff --git a/core/src/avm2/globals/flash/utils.rs b/core/src/avm2/globals/flash/utils.rs
+index 9cc5d420a..d57d59fa2 100644
+--- a/core/src/avm2/globals/flash/utils.rs
++++ b/core/src/avm2/globals/flash/utils.rs
+@@ -21,7 +21,7 @@ pub fn get_timer<'gc>(
+     _args: &[Value<'gc>],
+ ) -> Result<Value<'gc>, Error<'gc>> {
+     Ok((Instant::now()
+-        .duration_since(activation.context.start_time)
++        .duration_since(*activation.context.start_time)
+         .as_millis() as u32)
+         .into())
+ }
 diff --git a/core/src/avm2/globals/flash/utils/byte_array.rs b/core/src/avm2/globals/flash/utils/byte_array.rs
 index 23ae3533b..81df1bfb8 100644
 --- a/core/src/avm2/globals/flash/utils/byte_array.rs
@@ -12841,10 +12865,23 @@ index f1843308c..876d7e637 100644
      }
  }
 diff --git a/core/src/context.rs b/core/src/context.rs
-index 0926945e0..64f389702 100644
+index 0926945e0..ab00921ec 100644
 --- a/core/src/context.rs
 +++ b/core/src/context.rs
-@@ -184,7 +184,11 @@ pub struct UpdateContext<'gc> {
+@@ -177,14 +177,23 @@ pub struct UpdateContext<'gc> {
+     pub external_interface: &'gc mut ExternalInterface<'gc>,
+ 
+     /// The instant at which the SWF was launched.
+-    pub start_time: Instant,
++    ///
++    /// FlashNX: a reference to the Player's value rather than a copy, so the
++    /// time a running script was held (the pause opened inside it, the console
++    /// suspending FlashNX under it: `flashnx_script_hook`) comes out of
++    /// getTimer() for the rest of the update and every one after it.
++    pub start_time: &'gc mut Instant,
+ 
+     /// The instant at which the current update started.
+     pub update_start: Instant,
  
      /// The maximum amount of time that can be called before a `Error::ExecutionTimeout`
      /// is raised. This defaults to 15 seconds but can be changed.
@@ -12857,7 +12894,7 @@ index 0926945e0..64f389702 100644
  
      /// A tracker for the current keyboard focused element
      pub focus_tracker: FocusTracker<'gc>,
-@@ -293,6 +297,35 @@ impl<'gc> UpdateContext<'gc> {
+@@ -293,6 +302,35 @@ impl<'gc> UpdateContext<'gc> {
          self.audio_manager.stop_sound(self.audio, instance)
      }
  
@@ -17488,7 +17525,7 @@ index a231dc080..6bddaeb2a 100644
      }
  }
 diff --git a/core/src/player.rs b/core/src/player.rs
-index edb74cccb..9210dcddf 100644
+index edb74cccb..541910972 100644
 --- a/core/src/player.rs
 +++ b/core/src/player.rs
 @@ -43,6 +43,7 @@ use crate::frame_lifecycle::{FramePhase, run_all_phases_avm2};
@@ -17507,7 +17544,7 @@ index edb74cccb..9210dcddf 100644
  use std::sync::{Arc, Mutex, Weak};
  use std::time::Duration;
  use tracing::instrument;
-@@ -276,6 +278,292 @@ impl<'gc> GcRootData<'gc> {
+@@ -276,6 +278,294 @@ impl<'gc> GcRootData<'gc> {
  
  type GcArena = gc_arena::Arena<Rootable![GcRoot<'_>]>;
  
@@ -17646,7 +17683,9 @@ index edb74cccb..9210dcddf 100644
 +/// between frames: it opens its pause from here instead, the script waiting,
 +/// as Flash Player put its "a script is running slowly" dialog at the same
 +/// place. Answers whether to stop the script (as the timeout would), and how
-+/// long it was held, which the timeout does not count. Unset, nothing changes.
++/// long it was held (that pause, or the console suspending the frontend under
++/// the script), which neither the timeout nor getTimer() counts. Asked before
++/// the timeout is checked. Unset, nothing changes.
 +pub type ScriptHook = fn(Duration, &mut dyn RenderBackend) -> (bool, Duration);
 +static SCRIPT_HOOK: std::sync::OnceLock<ScriptHook> = std::sync::OnceLock::new();
 +
@@ -17800,7 +17839,7 @@ index edb74cccb..9210dcddf 100644
  #[derive(Copy, Clone, Debug, Eq, PartialEq)]
  enum RunState {
      Playing,
-@@ -519,11 +807,198 @@ impl Player {
+@@ -519,11 +809,198 @@ impl Player {
          FloatDuration::from_millis(self.frame_time(1000.0))
      }
  
@@ -17999,7 +18038,7 @@ index edb74cccb..9210dcddf 100644
          self.frame_accumulator += dt;
          let frame_duration = self.frame_duration();
  
-@@ -554,6 +1029,10 @@ impl Player {
+@@ -554,6 +1031,10 @@ impl Player {
              }
          }
  
@@ -18010,7 +18049,7 @@ index edb74cccb..9210dcddf 100644
          // Now that we're done running code,
          // we can stop pretending that more time passed than actually did.
          // Note: update_timers(dt) doesn't need to see this either.
-@@ -577,6 +1056,10 @@ impl Player {
+@@ -577,6 +1058,10 @@ impl Player {
                  .audio_skew_time(context.audio, cur_frame_offset)
          });
          self.frame_accumulator += FloatDuration::from_secs(audio_skew);
@@ -18021,7 +18060,7 @@ index edb74cccb..9210dcddf 100644
  
          self.update_sockets();
          self.update_net_connections();
-@@ -2038,10 +2521,33 @@ impl Player {
+@@ -2038,10 +2523,33 @@ impl Player {
          let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
  
          if invalidated {
@@ -18055,7 +18094,7 @@ index edb74cccb..9210dcddf 100644
          }
  
          let mut background_color = Color::WHITE;
-@@ -2058,7 +2564,7 @@ impl Player {
+@@ -2058,7 +2566,7 @@ impl Player {
                  library: &gc_root.library,
                  transform_stack: &mut this.transform_stack,
                  is_offscreen: false,
@@ -18064,16 +18103,19 @@ index edb74cccb..9210dcddf 100644
                  stage,
              };
  
-@@ -2296,7 +2802,7 @@ impl Player {
+@@ -2294,9 +2802,9 @@ impl Player {
+                 avm1,
+                 avm2,
                  external_interface,
-                 start_time: this.start_time,
+-                start_time: this.start_time,
++                start_time: &mut this.start_time,
                  update_start: Instant::now(),
 -                max_execution_duration: this.max_execution_duration,
 +                max_execution_duration: &mut this.max_execution_duration,
                  focus_tracker: stage.focus_tracker(),
                  times_get_time_called: 0,
                  time_offset: &mut this.time_offset,
-@@ -2355,6 +2861,98 @@ impl Player {
+@@ -2355,6 +2863,98 @@ impl Player {
          self.debug_ui.borrow_mut()
      }
  
@@ -18172,7 +18214,7 @@ index edb74cccb..9210dcddf 100644
      /// Update the current state of the player.
      ///
      /// The given function will be called with the current stage root, current
-@@ -2382,7 +2980,126 @@ impl Player {
+@@ -2382,7 +2982,126 @@ impl Player {
          self.update_mouse_state(EnumSet::empty(), false, &mut false);
  
          // GC
@@ -18300,7 +18342,7 @@ index edb74cccb..9210dcddf 100644
  
          rval
      }
-@@ -2419,8 +3136,12 @@ impl Player {
+@@ -2419,8 +3138,12 @@ impl Player {
      /// Update all AVM-based timers (such as created via setInterval).
      /// Returns the approximate amount of time until the next timer tick.
      pub fn update_timers(&mut self, dt: FloatDuration) {
@@ -18315,7 +18357,7 @@ index edb74cccb..9210dcddf 100644
      }
  
      /// Update connected Sockets.
-@@ -2956,6 +3677,9 @@ impl PlayerBuilder {
+@@ -2956,6 +3679,9 @@ impl PlayerBuilder {
      pub fn build(self) -> Arc<Mutex<Player>> {
          use crate::backend::*;
          use ruffle_video::null;
@@ -18325,7 +18367,7 @@ index edb74cccb..9210dcddf 100644
          let audio = self
              .audio
              .unwrap_or_else(|| Box::new(audio::NullAudioBackend::new()));
-@@ -3173,10 +3897,77 @@ pub struct DragObject<'gc> {
+@@ -3173,10 +3899,77 @@ pub struct DragObject<'gc> {
      pub constraint: Rectangle<Twips>,
  }
  

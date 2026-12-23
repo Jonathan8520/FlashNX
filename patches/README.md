@@ -1441,6 +1441,27 @@ not measured on Flash Player 32. SMBC's bitmaps take about 100 MB more after
 its first collection (343 -> 444 MB): the backgrounds it now really draws.
 Full Ruffle suite: 4076 passed, the two known failures.
 
+**`core/src/avm1/activation.rs`, `avm2/activation.rs`, `context.rs`,
+`player.rs`, `avm2/globals/flash/utils.rs`: the time a script was held is out
+of its timeout and of getTimer() (2026-12-23).**
+
+The HOME menu and sleep suspend the whole process wherever it is, in the middle
+of a script too, and the console's clock goes on. Back from a minute in the
+HOME menu, the next timeout check saw a frame that had "run" for longer than
+the limit and ended the script (Fireboy and Watergirl 2, 2026-11-19; a probe
+counting to 200 million was ended after 75 s in the HOME menu), and getTimer()
+jumped by the whole stay, then back once the frontend hid the gap after the
+frame. The script hook (`flashnx_script_hook`) is now asked before the timeout
+is checked, and the time it answers was held (its pause, or the frontend
+finding the process was suspended since its last call) is added to
+`update_start` and to `start_time`, which `UpdateContext` now holds by
+reference, as it does `max_execution_duration`, so getTimer() stays continuous
+for the rest of the update and every one after it. The same probe, on the
+console: suspended 77.7 s inside its frame, it counts to the end, and
+getTimer() measures 26.7 s of a 104.4 s wall-clock frame. A pause opened inside
+a computing frame is now out of getTimer() too, as every other pause is (#87).
+Full Ruffle suite: 4076 passed, the two known failures.
+
 ### Tried and dropped (2026-10-08)
 
 - **Keeping the textures of emptied dedicated atlases for reuse** (FlashNX
