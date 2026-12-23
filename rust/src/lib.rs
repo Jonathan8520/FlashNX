@@ -3738,11 +3738,13 @@ pub extern "C" fn ruffle_take_frozen_request() -> c_int {
     FROZEN_REQUEST.swap(0, std::sync::atomic::Ordering::Relaxed) as c_int
 }
 
-/// Two calls of the script hook this far apart are the console having
-/// suspended FlashNX under the script (HOME menu, sleep), not the script: the
-/// hook comes every 2 000 AVM1 actions or 10 000 AVM2 ops, well under a
-/// millisecond apart. The game loop's bar between two frames (main.cpp):
-/// nobody comes back from the HOME menu sooner.
+/// The script hook comes every 2 000 AVM1 actions or 10 000 AVM2 ops, well
+/// under a millisecond apart. Two calls a second apart had something else in
+/// between: the console suspending FlashNX (HOME menu, sleep), which the watch
+/// thread counts (`flashnx_take_suspended_ticks`), or one long native call.
+const GAP_CHECK_US: u64 = 1_000_000;
+/// Without the watch thread, a gap this long is taken for a suspension: nobody
+/// comes back from the HOME menu sooner.
 const SUSPENDED_AFTER_US: u64 = 3_000_000;
 /// The tick the script hook last returned on, for that gap.
 static HOOK_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -3770,11 +3772,11 @@ pub extern "C" fn ruffle_take_held_ticks() -> u64 {
 /// The HOME menu and sleep suspend FlashNX wherever it is, in the middle of a
 /// script too, and the console's clock goes on: back from almost two minutes
 /// in the HOME menu, Fireboy and Watergirl 2's frame had "run" for 110 s and
-/// the timeout ended its script (2026-11-19). A gap that long since the last
-/// call, with the watch thread stopped as well (`flashnx_suspended_since`), is
-/// held time, like the pause's: neither the script's (its timeout, and the
-/// half second, the spinner, the heap check below) nor the movie's (Ruffle
-/// takes it out of getTimer() too).
+/// the timeout ended its script (2026-11-19). What the watch thread counted as
+/// suspended since the last call (`flashnx_take_suspended_ticks`) is held
+/// time, like the pause's: neither the script's (its timeout, and the half
+/// second, the spinner, the heap check below) nor the movie's (Ruffle takes it
+/// out of getTimer() too).
 fn script_hook(
     elapsed: core::time::Duration,
     renderer: &mut dyn ruffle_render::backend::RenderBackend,
@@ -3786,24 +3788,33 @@ fn script_hook(
     let since_us = (now.saturating_sub(HOOK_LAST.load(Relaxed)).saturating_mul(1_000_000) / freq)
         .min(elapsed.as_micros() as u64);
     extern "C" {
-        fn flashnx_suspended_since(since: u64) -> c_int;
+        fn flashnx_take_suspended_ticks() -> u64;
     }
-    let since_ticks = since_us.saturating_mul(freq) / 1_000_000;
-    let suspended = if since_us < SUSPENDED_AFTER_US {
-        core::time::Duration::ZERO
-    } else if unsafe { flashnx_suspended_since(now.saturating_sub(since_ticks)) } != 0 {
+    let suspended_us = if since_us < GAP_CHECK_US {
+        0
+    } else {
+        match unsafe { flashnx_take_suspended_ticks() } {
+            u64::MAX if since_us >= SUSPENDED_AFTER_US => since_us,
+            u64::MAX => 0,
+            ticks => (ticks.saturating_mul(1_000_000) / freq).min(since_us),
+        }
+    };
+    if suspended_us > 0 {
         log_str(&std::format!(
             "applet: FlashNX was suspended {} ms inside a frame (HOME menu or sleep), not counted as the script's time nor the game's\n",
-            since_us / 1000
+            suspended_us / 1000
         ));
-        core::time::Duration::from_micros(since_us)
-    } else {
+    } else if since_us >= SUSPENDED_AFTER_US {
         // One native call that long (a decoding, a big save written): the
         // script's own time, counted as before.
         log_str(&std::format!("script: {} ms in one call without a check\n", since_us / 1000));
-        core::time::Duration::ZERO
-    };
+    }
+    let suspended = core::time::Duration::from_micros(suspended_us);
     let (stop, held) = script_hook_inner(elapsed.saturating_sub(suspended), renderer);
+    // A HOME menu or sleep while the pause was open is in its time already.
+    if !held.is_zero() {
+        unsafe { flashnx_take_suspended_ticks() };
+    }
     let held = held + suspended;
     HOOK_LAST.store(unsafe { ruffle_tick_now() }, Relaxed);
     // Ruffle takes it out of its clocks only when the script goes on.

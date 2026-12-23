@@ -47,12 +47,17 @@ extern "C" uint64_t flashnx_prev_period_ticks(void) { return g_prev_period_ticks
 static Thread            s_minus_thread;
 static std::atomic<bool> s_minus_running{false};
 static std::atomic<bool> s_minus_pressed{false};
-// This thread's own turns, for the script hook to tell the console suspending
-// FlashNX (HOME menu, sleep: every thread stops) from a script's one long
-// native call (this thread goes on meanwhile): the tick of its last turn, and
-// of the last turn that came after a stop of over a second.
+// This thread's own turns tell the console suspending FlashNX (HOME menu,
+// sleep: every thread stops) from the game's own long work, a script or a
+// loading (this thread goes on meanwhile): the tick of its last turn, and the
+// ticks of every stop of over a second between two turns, all told.
+// `flashnx_take_suspended_ticks` hands them out.
 static std::atomic<uint64_t> s_watch_last{0};
-static std::atomic<uint64_t> s_watch_gap_end{0};
+static std::atomic<uint64_t> s_watch_susp{0};
+// Game thread only: the stopped ticks already handed out, and the last turn
+// already waited on (`flashnx_take_suspended_ticks`).
+static uint64_t s_susp_taken = 0;
+static uint64_t s_susp_waited = 0;
 
 static void minus_watch_entry(void*) {
     PadState wpad;
@@ -61,9 +66,9 @@ static void minus_watch_entry(void*) {
         const uint64_t now = armGetSystemTick();
         const uint64_t prev = s_watch_last.load(std::memory_order_relaxed);
         if (prev != 0 && now - prev > armGetSystemTickFreq()) {
-            s_watch_gap_end.store(now, std::memory_order_relaxed);
+            s_watch_susp.fetch_add(now - prev, std::memory_order_relaxed);
         }
-        s_watch_last.store(now, std::memory_order_relaxed);
+        s_watch_last.store(now, std::memory_order_release);
         // Through the turn of a lone Joy-Con (issue #128): a right one's +
         // is its `-`.
         flashnx_pad_update(&wpad, PAD_FLAG_PLAYER1);
@@ -79,7 +84,9 @@ static void minus_watch_start(void) {
     if (s_minus_running.load()) return;
     s_minus_pressed.store(false);
     s_watch_last.store(0);
-    s_watch_gap_end.store(0);
+    s_watch_susp.store(0);
+    s_susp_taken = 0;
+    s_susp_waited = 0;
     s_minus_running.store(true);
     Result rc = threadCreate(&s_minus_thread, minus_watch_entry, nullptr, nullptr, 16 * 1024, 0x2C, 2);
     if (R_FAILED(rc)) {
@@ -100,17 +107,27 @@ static void minus_watch_stop(void) {
     threadClose(&s_minus_thread);
 }
 
-// For the script hook (`script_hook`, lib.rs), which has seen a script go
-// seconds without a check since `since`: 1 when the console suspended FlashNX
-// meanwhile. The watch thread then stopped as well: it has not run for a
-// second (the game thread woke first), or its first turn after came after
-// `since`. Without the thread (it failed to start), 1: the gap alone decides.
-extern "C" int flashnx_suspended_since(uint64_t since) {
-    if (!s_minus_running.load(std::memory_order_relaxed)) return 1;
-    const uint64_t last = s_watch_last.load(std::memory_order_relaxed);
-    if (last == 0) return 1;
-    if (armGetSystemTick() - last > armGetSystemTickFreq()) return 1;
-    return s_watch_gap_end.load(std::memory_order_relaxed) > since ? 1 : 0;
+// The ticks the console kept FlashNX suspended since the last call (HOME menu,
+// sleep), for the game thread: the script hook (lib.rs) and the loop below.
+// UINT64_MAX when nobody watched (the thread did not start, or has not turned
+// yet): the caller then guesses from the gap alone. A watch thread that has
+// not run for a second stopped with the rest of FlashNX and the game thread
+// woke first: its next turn, due at once, counts the stop, so wait for it, a
+// few milliseconds, once per stop.
+extern "C" uint64_t flashnx_take_suspended_ticks(void) {
+    if (!s_minus_running.load(std::memory_order_relaxed)) return UINT64_MAX;
+    const uint64_t last = s_watch_last.load(std::memory_order_acquire);
+    if (last == 0) return UINT64_MAX;
+    if (armGetSystemTick() - last > armGetSystemTickFreq() && last != s_susp_waited) {
+        s_susp_waited = last;
+        for (int i = 0; i < 50 && s_watch_last.load(std::memory_order_acquire) == last; ++i) {
+            svcSleepThread(1'000'000LL);
+        }
+    }
+    const uint64_t total = s_watch_susp.load(std::memory_order_relaxed);
+    const uint64_t taken = total - s_susp_taken;
+    s_susp_taken = total;
+    return taken;
 }
 
 // ── The pause opened inside a frame that computes ───────────────────────────
@@ -269,6 +286,8 @@ extern "C" int  ruffle_take_frozen_request(void);
 // Ticks a script was held inside a frame since the last call, which Ruffle
 // took out of getTimer() (lib.rs).
 extern "C" uint64_t ruffle_take_held_ticks(void);
+// Ticks the console kept FlashNX suspended since the last call (below).
+extern "C" uint64_t flashnx_take_suspended_ticks(void);
 // Hide an interval of wall clock from the movie (#87). Frames only advance on
 // the dt we hand to ruffle_render_frame_dt, but getTimer() reads the real
 // clock, so a pause the player never simulated comes back as a jump for any
@@ -1912,6 +1931,8 @@ static void worker_entry(void* arg) {
     bool     touch_press_held  = false;
     // Frames since this game started, for the one-shot display-list dump (#100).
     uint32_t frames_since_start = 0;
+    // Long frames of the game's own logged (`loop:` line), the first 20.
+    int long_frames_logged = 0;
 
     // Real-time pacing: instead of telling Ruffle "16.6 ms elapsed" every tick,
     // we measure actual wall-clock between iterations and let its frame
@@ -1930,9 +1951,13 @@ static void worker_entry(void* arg) {
     // it, the console suspending FlashNX under it), which Ruffle already took
     // out of getTimer() (`ruffle_take_held_ticks`): twice, and the movie's
     // clock would run backwards by that much.
+    //
+    // A HOME menu or sleep during the pause is part of the gap: what the watch
+    // thread counted meanwhile is taken and dropped.
     auto resume_after_pause = [&last_tick, tick_freq]() {
         const uint64_t now = ruffle_tick_now();
         uint64_t gap = now > last_tick ? now - last_tick : 0;
+        (void)flashnx_take_suspended_ticks();
         const uint64_t held = ruffle_take_held_ticks();
         gap = gap > held ? gap - held : 0;
         if (tick_freq > 0 && gap > 0) {
@@ -2075,6 +2100,7 @@ static void worker_entry(void* arg) {
                 recenter_cursor();
                 last_tick = ruffle_tick_now();
                 (void)ruffle_take_held_ticks();
+                (void)flashnx_take_suspended_ticks();
                 continue;
             }
         }
@@ -2770,6 +2796,7 @@ static void worker_entry(void* arg) {
                         // failure mode of #100 reachable from any game's menu.
                         last_tick = ruffle_tick_now();
                         (void)ruffle_take_held_ticks();
+                        (void)flashnx_take_suspended_ticks();
                         continue;
                     }
                     case MENU_QUIT:
@@ -2822,6 +2849,7 @@ static void worker_entry(void* arg) {
             recenter_cursor();
             last_tick = ruffle_tick_now();
             (void)ruffle_take_held_ticks();
+            (void)flashnx_take_suspended_ticks();
             continue;
         }
 
@@ -3280,6 +3308,15 @@ static void worker_entry(void* arg) {
             const uint64_t held = ruffle_take_held_ticks();
             dt_ticks = dt_ticks > held ? dt_ticks - held : 0;
         }
+        // And what the console kept FlashNX suspended outside a script since
+        // the last frame (HOME menu, sleep), counted by the watch thread: out
+        // of the frame's time and of getTimer() below.
+        uint64_t susp_ticks = flashnx_take_suspended_ticks();
+        const bool susp_known = susp_ticks != UINT64_MAX;
+        if (susp_known) {
+            if (susp_ticks > dt_ticks) susp_ticks = dt_ticks;
+            dt_ticks -= susp_ticks;
+        }
         g_prev_period_ticks = dt_ticks;
         // dt_us = dt_ticks * 1e6 / tick_freq, but avoid overflow on big stalls.
         uint64_t dt_us = (tick_freq > 0)
@@ -3291,19 +3328,33 @@ static void worker_entry(void* arg) {
         // of AVM1 + display-list work), not catch-up replay — and only adds
         // visible slow-motion, so keep the loose cap and let the game run at
         // real-time speed (dropping rendered frames) when the sim can't keep up.
-        // Three seconds between two iterations is not a slow frame, it is the
-        // app not running at all: HOME menu, sleep, an applet on top. Nobody
-        // resumes us explicitly there, so hide the gap from getTimer() here,
-        // exactly like a pause does (#87).
+        // The HOME menu and sleep suspend FlashNX and nobody resumes us
+        // explicitly there, so hide that time from getTimer() here, exactly
+        // like a pause does (#87): what the watch thread counted, no more.
         //
-        // The bar was half a second, and half a second is something a game does
-        // on its own: Peggle spends 619 ms in one frame while it unpacks its
-        // levels (#100). Taking that time off getTimer() rewinds the movie's
-        // clock under an animation engine that has already recorded when it
-        // started, and its fades never advance — every screen stayed hidden,
-        // which looks exactly like a game that never starts. Nobody comes back
-        // from the HOME menu in under three seconds, so the intent survives.
-        if (dt_us > 3000000ULL) ruffle_skip_paused_time(dt_us - 100000ULL);
+        // Until 2026-12-23 every gap over three seconds was hidden, the game's
+        // own time included: three seconds, because half a second is something
+        // a game does on its own (Peggle spends 619 ms in one frame unpacking
+        // its levels, #100), and taking that off getTimer() after the frame
+        // rewinds the movie's clock under an animation engine that has already
+        // recorded when it started: its fades never advance, every screen stays
+        // hidden. A loading frame of more than three seconds (Super Mario Bros.
+        // Crossover, Super Smash Flash 2, Icy Tower) still had its clock wound
+        // back by its whole length. Flash Player counts a long frame in
+        // getTimer(). Without the watch thread, the old guess.
+        if (susp_known) {
+            if (susp_ticks > 0 && tick_freq > 0) {
+                ruffle_skip_paused_time((susp_ticks * 1000000ULL) / tick_freq);
+            }
+            if (dt_us > 3000000ULL && long_frames_logged < 20) {
+                ++long_frames_logged;
+                std::printf("loop: %llu ms since the last frame, the game's own work: kept in its clock\n",
+                            (unsigned long long)(dt_us / 1000));
+                std::fflush(stdout);
+            }
+        } else if (dt_us > 3000000ULL) {
+            ruffle_skip_paused_time(dt_us - 100000ULL);
+        }
         if (dt_us > 100000ULL) dt_us = 100000ULL;
 
         prof_frame();
