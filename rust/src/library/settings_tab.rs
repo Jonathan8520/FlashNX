@@ -1720,11 +1720,12 @@ fn help_pane(
     let idea = [Row::new(Icon::Lightbulb, u.row_suggest).keyboard()];
     let (c, y, _) = b.settings_block(y + 18.0, &idea, focus.filter(|r| *r == idea_row).map(|_| 0), glide);
     cells.extend(c);
-    let y = b.settings_note(y + 8.0, u.help_suggest, 3);
-    // Asked for in suggestions more than anything (#149, #151): a game that
-    // was never a free Flash game, or never left its servers, cannot come.
-    let y = b.settings_note_icon_wrap(y + 10.0, Icon::Info, u.help_no_games, ui_col::TEXT2, 2);
-    b.settings_note_icon(y + 16.0, Icon::Link, "github.com/Jonathan8520/FlashNX/issues", ui_col::TEXT2);
+    // Asked for in suggestions more than anything (#149, #151), and one game
+    // five times over (#60 to #164) with this sentence in a small grey note
+    // under the row: now a card right under the row, read before A is.
+    let y = b.settings_callout(y + 10.0, Icon::Alert, u.help_no_games, 4);
+    let y = b.settings_note(y + 10.0, u.help_suggest, 3);
+    b.settings_note_icon(y + 12.0, Icon::Link, "github.com/Jonathan8520/FlashNX/issues", ui_col::TEXT2);
     *hints = match focus {
         Some(r) if r == bug_row && empty => std::vec![(&[Btn::B][..], u.back)],
         Some(r) if r == bug_row => std::vec![(&[Btn::A][..], u.open), (&[Btn::B][..], u.back)],

@@ -669,24 +669,24 @@ impl SwitchRenderBackend {
         top + NOTE_LH
     }
 
-    /// The same led by an icon, for a sentence that may take more than one
-    /// line: it wraps beside the icon, up to `max_lines`. Returns its foot.
-    pub(crate) fn settings_note_icon_wrap(
-        &mut self,
-        top: f32,
-        icon: Icon,
-        text: &str,
-        ink: u32,
-        max_lines: usize,
-    ) -> f32 {
-        let lines = self.kit_wrap(text, NOTE_PX, PANE_W - 32.0, max_lines);
-        let mut cy = top + NOTE_LH * 0.5;
-        self.kit_icon(PANE_X + 4.0, cy, 16.0, icon, ink);
+    /// A warning nobody should miss: an amber card, a gold mark and the text
+    /// bright at body size, where a note is small and grey. Wraps on at most
+    /// `max_lines`. Returns its foot.
+    pub(crate) fn settings_callout(&mut self, top: f32, icon: Icon, text: &str, max_lines: usize) -> f32 {
+        const PAD: f32 = 14.0;
+        const MARK: f32 = 22.0;
+        const LH: f32 = 25.0;
+        let text_x = PANE_X + PAD + MARK + 12.0;
+        let lines = self.kit_wrap(text, size::BODY, PANE_X + PANE_W - PAD - text_x, max_lines);
+        let h = PAD * 2.0 + LH * lines.len().max(1) as f32;
+        self.kit_shape(PANE_X, top, PANE_W, h, BLOCK_RADIUS, col::WARN_PANEL, 1.0, col::WARN_LINE, 0.0);
+        let mut cy = top + PAD + LH * 0.5;
+        self.kit_icon(PANE_X + PAD, cy, MARK, icon, col::GOLD);
         for line in &lines {
-            self.kit_text_mid(PANE_X + 4.0 + 16.0 + 10.0, cy, NOTE_PX, line, ink);
-            cy += NOTE_LH;
+            self.kit_text_mid(text_x, cy, size::BODY, line, col::TEXT);
+            cy += LH;
         }
-        top + NOTE_LH * lines.len().max(1) as f32
+        top + h
     }
 
     /// The game defaults: rows in groups that scroll above the box explaining

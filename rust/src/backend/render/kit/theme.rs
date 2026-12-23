@@ -42,6 +42,10 @@ pub(crate) mod col {
     pub const DANGER_PANEL: u32 = 0xFF_33_18_28;
     pub const DANGER_LINE: u32 = 0xFF_6E_2C_40;
     pub const DANGER: u32 = 0xFF_FF_5D_5D;
+    /// A warning nobody should miss (`settings_callout`): its card and edge,
+    /// amber, so it never reads as the gold edge of the focus.
+    pub const WARN_PANEL: u32 = 0xFF_36_2C_12;
+    pub const WARN_LINE: u32 = 0xFF_80_66_1E;
     /// Something that worked (a download done, a game already on the card).
     pub const OK: u32 = 0xFF_3D_D6_8C;
     /// A chevron or an arrow at rest (a row that opens a page, a value's
