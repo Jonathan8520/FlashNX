@@ -3848,6 +3848,7 @@ fn script_hook_inner(
         fn flashnx_applet_ok() -> c_int;
         fn flashnx_exit_requested() -> c_int;
         fn flashnx_heap_stats(out: *mut u64);
+        fn flashnx_clocks_reassert() -> c_int;
     }
     const ZERO: core::time::Duration = core::time::Duration::ZERO;
     if FROZEN_REQUEST.load(Relaxed) != 0 {
@@ -3878,6 +3879,18 @@ fn script_hook_inner(
                     elapsed.as_millis()
                 ));
                 return (true, ZERO);
+            }
+            // The HOME menu and sleep take a raised clock back, and the game
+            // loop puts it back every 30 frames (`flashnx_clocks_reassert`):
+            // a frame that computes has no frames, so twice a second here, the
+            // loop's own pace. Back from the HOME menu in the middle of a
+            // loading, the rest of it ran at 1020 MHz (a probe's loop: 4.0
+            // million turns a second after, 7.2 before), the focus hook's own
+            // raise on the way back notwithstanding.
+            static LAST_REASSERT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if now.saturating_sub(LAST_REASSERT.load(Relaxed)) >= tenth * 5 {
+                LAST_REASSERT.store(now, Relaxed);
+                unsafe { flashnx_clocks_reassert() };
             }
             // Past the 15 s after which Flash Player asked whether to stop a
             // script, one that is eating the heap is stopped as the timeout
