@@ -228,6 +228,14 @@ pub(crate) enum Icon {
     BatteryWarning,
     /// `battery-charging`: battery, charging.
     BatteryCharging,
+    /// `delete`: FlashNX's keyboard: erase.
+    Backspace,
+    /// `arrow-big-up`: FlashNX's keyboard: one capital.
+    Shift,
+    /// `arrow-big-up-dash`: FlashNX's keyboard: capitals kept.
+    CapsLock,
+    /// `corner-down-left`: FlashNX's keyboard: new line.
+    Enter,
 }
 
 impl Icon {
@@ -321,6 +329,10 @@ impl Icon {
             Icon::BatteryLow => '\u{E056}',
             Icon::BatteryWarning => '\u{E3AC}',
             Icon::BatteryCharging => '\u{E054}',
+            Icon::Backspace => '\u{E0AE}',
+            Icon::Shift => '\u{E1E4}',
+            Icon::CapsLock => '\u{E420}',
+            Icon::Enter => '\u{E0A1}',
         }
     }
 }

@@ -747,6 +747,16 @@ pub struct Ui {
     /// The toast once that icon shows this version again (the row's A, or the
     /// first start after an update).
     pub tile_updated: &'static str,
+    /// FlashNX's own keyboard (`kbd_fallback.rs`), shown where the console's
+    /// would crash it: the line saying why, under its title.
+    pub ownkbd_notice: &'static str,
+    /// Its hints: A types the key under the cursor, B erases, Y is a space,
+    /// L and R move the caret. + and - read `validate` and `cancel`.
+    pub ownkbd_type: &'static str,
+    pub ownkbd_erase: &'static str,
+    /// Also the space bar's legend.
+    pub ownkbd_space: &'static str,
+    pub ownkbd_caret: &'static str,
 }
 
 const EN: Ui = Ui {
@@ -1163,6 +1173,11 @@ const EN: Ui = Ui {
     tile_update: "Update",
     tile_help: "Starts FlashNX from the HOME Menu, without the Homebrew Menu. An update of FlashNX updates the icon too, and A here puts it back at the current version.",
     tile_updated: "HOME Menu icon updated",
+    ownkbd_notice: "Too many modules run in the background for the console's keyboard: here is FlashNX's.",
+    ownkbd_type: "Type",
+    ownkbd_erase: "Delete",
+    ownkbd_space: "Space",
+    ownkbd_caret: "Cursor",
 };
 
 const FR: Ui = Ui {
@@ -1579,6 +1594,11 @@ const FR: Ui = Ui {
     tile_update: "Mettre à jour",
     tile_help: "Lance FlashNX depuis le menu HOME, sans passer par le menu des homebrews. Une mise à jour de FlashNX met aussi l'icône à jour, et A ici la remet à la version actuelle.",
     tile_updated: "Icône du menu HOME mise à jour",
+    ownkbd_notice: "Trop de modules tournent en fond pour le clavier de la console\u{a0}: voici celui de FlashNX.",
+    ownkbd_type: "Saisir",
+    ownkbd_erase: "Effacer",
+    ownkbd_space: "Espace",
+    ownkbd_caret: "Curseur",
 };
 
 const ES: Ui = Ui {
@@ -1995,6 +2015,11 @@ const ES: Ui = Ui {
     tile_update: "Actualizar",
     tile_help: "Abre FlashNX desde el menú HOME, sin pasar por el menú de homebrew. Una actualización de FlashNX también actualiza el icono, y A aquí lo pone en la versión actual.",
     tile_updated: "Icono del menú HOME actualizado",
+    ownkbd_notice: "Hay demasiados módulos en segundo plano para el teclado de la consola: aquí tienes el de FlashNX.",
+    ownkbd_type: "Escribir",
+    ownkbd_erase: "Borrar",
+    ownkbd_space: "Espacio",
+    ownkbd_caret: "Cursor",
 };
 
 const RU: Ui = Ui {
@@ -2411,6 +2436,11 @@ const RU: Ui = Ui {
     tile_update: "Обновить",
     tile_help: "Запускает FlashNX из меню HOME, без меню homebrew. Обновление FlashNX обновляет и значок, а A здесь приводит его к текущей версии.",
     tile_updated: "Значок в меню HOME обновлён",
+    ownkbd_notice: "В фоне работает слишком много модулей для клавиатуры консоли: вот клавиатура FlashNX.",
+    ownkbd_type: "Ввести",
+    ownkbd_erase: "Стереть",
+    ownkbd_space: "Пробел",
+    ownkbd_caret: "Курсор",
 };
 
 const DE: Ui = Ui {
@@ -2827,6 +2857,11 @@ const DE: Ui = Ui {
     tile_update: "Aktualisieren",
     tile_help: "Startet FlashNX aus dem HOME-Menü, ohne das Homebrew-Menü. Ein Update von FlashNX aktualisiert auch das Symbol, und A bringt es hier auf die aktuelle Version.",
     tile_updated: "Symbol im HOME-Menü aktualisiert",
+    ownkbd_notice: "Zu viele Module laufen im Hintergrund für die Tastatur der Konsole: Hier ist die von FlashNX.",
+    ownkbd_type: "Tippen",
+    ownkbd_erase: "Löschen",
+    ownkbd_space: "Leerzeichen",
+    ownkbd_caret: "Cursor",
 };
 
 const IT: Ui = Ui {
@@ -3243,6 +3278,11 @@ const IT: Ui = Ui {
     tile_update: "Aggiorna",
     tile_help: "Avvia FlashNX dal menu HOME, senza passare dal menu homebrew. Un aggiornamento di FlashNX aggiorna anche l'icona, e A qui la riporta alla versione attuale.",
     tile_updated: "Icona nel menu HOME aggiornata",
+    ownkbd_notice: "Troppi moduli attivi in background per la tastiera della console: ecco quella di FlashNX.",
+    ownkbd_type: "Scrivi",
+    ownkbd_erase: "Cancella",
+    ownkbd_space: "Spazio",
+    ownkbd_caret: "Cursore",
 };
 
 const PT: Ui = Ui {
@@ -3659,6 +3699,11 @@ const PT: Ui = Ui {
     tile_update: "Atualizar",
     tile_help: "Abre o FlashNX pelo menu HOME, sem passar pelo menu de homebrew. Uma atualização do FlashNX também atualiza o ícone, e A aqui o coloca na versão atual.",
     tile_updated: "Ícone no menu HOME atualizado",
+    ownkbd_notice: "Há módulos demais rodando em segundo plano para o teclado do console: aqui está o do FlashNX.",
+    ownkbd_type: "Digitar",
+    ownkbd_erase: "Apagar",
+    ownkbd_space: "Espaço",
+    ownkbd_caret: "Cursor",
 };
 
 const ZH: Ui = Ui {
@@ -4075,6 +4120,11 @@ const ZH: Ui = Ui {
     tile_update: "更新",
     tile_help: "从 HOME 菜单直接启动 FlashNX，无需经过自制程序菜单。更新 FlashNX 时图标也会一起更新，在这里按 A 可将其更新到当前版本。",
     tile_updated: "HOME 菜单图标已更新",
+    ownkbd_notice: "后台运行的模块过多，无法使用主机键盘：这是 FlashNX 的键盘。",
+    ownkbd_type: "输入",
+    ownkbd_erase: "删除",
+    ownkbd_space: "空格",
+    ownkbd_caret: "光标",
 };
 
 const TR: Ui = Ui {
@@ -4491,6 +4541,11 @@ const TR: Ui = Ui {
     tile_update: "Güncelle",
     tile_help: "FlashNX'i Homebrew Menüsü'ne girmeden HOME menüsünden başlatır. FlashNX güncellemesi simgeyi de günceller, A ise burada onu güncel sürüme getirir.",
     tile_updated: "HOME menüsü simgesi güncellendi",
+    ownkbd_notice: "Arka planda konsol klavyesi için çok fazla modül çalışıyor: işte FlashNX'in klavyesi.",
+    ownkbd_type: "Yaz",
+    ownkbd_erase: "Sil",
+    ownkbd_space: "Boşluk",
+    ownkbd_caret: "İmleç",
 };
 
 pub fn ui() -> &'static Ui {

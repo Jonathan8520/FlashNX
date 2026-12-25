@@ -908,6 +908,7 @@ mod covers;
 mod favorites;
 mod gme;
 mod ffi;
+mod kbd_fallback;
 mod keymap;
 mod library;
 mod loc;
@@ -5247,6 +5248,91 @@ pub extern "C" fn ruffle_library_render() {
     let Ok(mut slot) = LIBRARY_RENDERER.lock() else { return };
     let Some(backend) = slot.as_mut() else { return };
     library::render(backend);
+}
+
+/// 1 when the next keyboard must be FlashNX's own (`kbd_fallback.rs`): the
+/// console's would crash it for want of system modules' memory. net.cpp asks
+/// before each keyboard.
+#[no_mangle]
+pub extern "C" fn ruffle_kbd_fallback_wanted() -> c_int {
+    if kbd_fallback::wanted() { 1 } else { 0 }
+}
+
+/// FlashNX's own keyboard, in place of `swkbdShow`: the same text in, the same
+/// UTF-8 out in `out` (never cut inside a character), 0 when validated and -1
+/// when cancelled. `in_game`: over the game, on its renderer; otherwise on the
+/// launcher's. `kind`: net.cpp's KBD_TEXT, KBD_URL or KBD_FIELD; `flags` and
+/// `maxlen` are a game field's (bit 0 password, 1 several lines, 2 digits).
+#[no_mangle]
+pub extern "C" fn ruffle_kbd_fallback(
+    in_game: c_int,
+    kind: c_int,
+    header: *const c_char,
+    guide: *const c_char,
+    initial: *const c_char,
+    flags: c_int,
+    maxlen: c_int,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    if out.is_null() || cap < 2 {
+        return -1;
+    }
+    let text_of = |p: *const c_char| -> std::string::String {
+        if p.is_null() {
+            std::string::String::new()
+        } else {
+            unsafe { core::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        }
+    };
+    let kind = kbd_fallback::Kind::from_c(kind);
+    let field = kind == kbd_fallback::Kind::Field;
+    // As many characters as the console's keyboard is given (`swkbd_char_limit`):
+    // four bytes each at most, so whatever is typed comes back whole.
+    let mut max_chars = ((cap - 1) / 4).max(1) as usize;
+    if field && maxlen > 0 {
+        max_chars = max_chars.min(maxlen as usize);
+    }
+    let spec = kbd_fallback::Spec {
+        header: text_of(header),
+        guide: text_of(guide),
+        initial: text_of(initial),
+        kind,
+        password: field && flags & 1 != 0,
+        multiline: field && flags & 2 != 0,
+        numeric: field && flags & 4 != 0,
+        max_chars,
+    };
+    let typed = if in_game != 0 {
+        let Some(state) = (unsafe { (*core::ptr::addr_of_mut!(STATE)).as_mut() }) else { return -1 };
+        let Ok(mut player) = state.player.lock() else { return -1 };
+        let renderer = player.renderer_mut();
+        let Some(backend) = <dyn std::any::Any>::downcast_mut::<SwitchRenderBackend>(renderer) else {
+            return -1;
+        };
+        kbd_fallback::run(backend, spec, true)
+    } else {
+        // The launcher's prompts run from `library::input`, never inside a
+        // render: the renderer is free. Should that change, no keyboard rather
+        // than a deadlock.
+        let Ok(mut slot) = LIBRARY_RENDERER.try_lock() else {
+            log(b"keyboard: the launcher's renderer is busy, no keyboard\n\0");
+            return -1;
+        };
+        let Some(backend) = slot.as_mut() else { return -1 };
+        kbd_fallback::run(backend, spec, false)
+    };
+    let Some(text) = typed else { return -1 };
+    let room = (cap - 1) as usize;
+    let mut end = text.len().min(room);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), out as *mut u8, end);
+        *out.add(end) = 0;
+    }
+    0
 }
 
 /// Copy the selected SWF path into a C-owned buffer. Returns 0 on success.

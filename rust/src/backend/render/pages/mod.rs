@@ -7,5 +7,6 @@
 pub(crate) mod flashpoint;
 pub(crate) mod game;
 pub(crate) mod importer;
+pub(crate) mod keyboard;
 pub(crate) mod settings;
 pub(crate) mod windows;

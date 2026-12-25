@@ -1859,6 +1859,7 @@ pub(crate) use kit::icons::Icon;
 pub(crate) use kit::text::HintItem;
 pub(crate) use kit::theme::col as ui_col;
 pub(crate) use kit::text::Btn;
+pub(crate) use pages::keyboard::OwnKeyboardView;
 pub(crate) use pages::windows::{ask, settle, Choice, Question, SortOption};
 pub(crate) use kit::list::{CtrlSegs, Row, SEG_NEXT, SEG_PREV};
 pub(crate) use kit::sheet::{cascade_step, Sheet, Side, OPTIONS_CHILD_W, OPTIONS_W};

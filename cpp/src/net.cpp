@@ -1314,6 +1314,80 @@ extern "C" void https_thumb_stop(void) {
     g_thumb_started = false;
 }
 
+// ── The system modules' memory, and the keyboard ────────────────────────────
+// Every module the console starts at boot takes its memory from one pool the
+// system keeps for its own modules, homebrew ones included (an overlay loader,
+// sys-botbase, a screenshot uploader, an amiibo emulator...). Opening the
+// console's keyboard makes some modules ask that pool for more, and when it is
+// nearly empty one of them gets nothing, aborts, and the whole console stops on
+// an error screen: 2001-0132 (0x10801, the kernel's "limit reached") in hid,
+// on a console with five homebrew modules at boot, 2026-12-24. FlashNX takes
+// nothing from that pool and cannot hand any back, so below a margin it shows
+// a keyboard of its own instead (rust/src/kbd_fallback.rs).
+extern "C" void ruffle_log_cstr(const char* msg);
+extern "C" int ruffle_kbd_fallback_wanted(void);
+extern "C" int ruffle_kbd_fallback(int in_game, int kind, const char* header, const char* guide,
+                                   const char* initial, int flags, int maxlen, char* out, int cap);
+
+// What ruffle_kbd_fallback is asked for: free text, an address (Latin only, as
+// the console's keyboard is asked for one), or a game's text field (`flags`).
+enum { KBD_TEXT = 0, KBD_URL = 1, KBD_FIELD = 2 };
+
+// KiB free in that pool, or -1 when the kernel does not say.
+extern "C" long long flashnx_system_pool_free_kib(void) {
+    u64 total = 0, used = 0;
+    if (R_FAILED(svcGetSystemInfo(&total, 0, INVALID_HANDLE, 2)) ||
+        R_FAILED(svcGetSystemInfo(&used, 1, INVALID_HANDLE, 2)) || used > total) {
+        return -1;
+    }
+    return (long long)((total - used) >> 10);
+}
+
+// What the console's keyboard really takes from that pool: its lowest point
+// while the keyboard is up, read every 5 ms by a thread of ours (swkbdShow
+// holds this one), logged with what was free before. The margin the fallback
+// keeps comes from these lines, not from a guess.
+static Thread s_pool_probe_thread;
+static volatile bool s_pool_probe_run = false;
+static volatile long long s_pool_probe_low = -1;
+
+static void pool_probe_entry(void*) {
+    while (s_pool_probe_run) {
+        const long long f = flashnx_system_pool_free_kib();
+        if (f >= 0 && (s_pool_probe_low < 0 || f < s_pool_probe_low)) s_pool_probe_low = f;
+        svcSleepThread(5'000'000LL);
+    }
+}
+
+namespace {
+struct PoolProbe {
+    const char* what;
+    long long before;
+    bool started = false;
+    explicit PoolProbe(const char* w) : what(w), before(flashnx_system_pool_free_kib()) {
+        s_pool_probe_low = before;
+        s_pool_probe_run = true;
+        if (R_SUCCEEDED(threadCreate(&s_pool_probe_thread, pool_probe_entry, nullptr, nullptr, 8 * 1024, 0x2C, -2))) {
+            started = R_SUCCEEDED(threadStart(&s_pool_probe_thread));
+            if (!started) threadClose(&s_pool_probe_thread);
+        }
+        if (!started) s_pool_probe_run = false;
+    }
+    ~PoolProbe() {
+        s_pool_probe_run = false;
+        if (started) {
+            threadWaitForExit(&s_pool_probe_thread);
+            threadClose(&s_pool_probe_thread);
+        }
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "keyboard (%s): system modules' memory %lld KiB free before, %lld at its lowest while open%s\n",
+                      what, before, s_pool_probe_low, started ? "" : " (not sampled)");
+        ruffle_log_cstr(line);
+    }
+};
+} // namespace
+
 // swkbd counts its length limit in CHARACTERS; our buffers are sized in BYTES.
 // While every prompt was Latin-only the two were interchangeable, so the limit
 // was simply `cap - 1`. With the CJK keyboards enabled (issue #75) a character
@@ -1334,6 +1408,7 @@ static u32 swkbd_char_limit(int cap) {
 // takes them as params. For now two specialised helpers are fine.
 extern "C" int swkbd_prompt_rename(const char* header, const char* guide, const char* initial, char* out, int cap) {
     if (cap < 2) return -1;
+    if (ruffle_kbd_fallback_wanted()) return ruffle_kbd_fallback(0, KBD_TEXT, header, guide, initial, 0, 0, out, cap);
     SwkbdConfig kbd;
     Result rc = swkbdCreate(&kbd, 0);
     if (R_FAILED(rc)) {
@@ -1355,7 +1430,10 @@ extern "C" int swkbd_prompt_rename(const char* header, const char* guide, const 
         swkbdConfigSetInitialText(&kbd, initial);
     }
     swkbdConfigSetStringLenMax(&kbd, swkbd_char_limit(cap));
-    rc = swkbdShow(&kbd, out, (size_t)cap);
+    {
+        PoolProbe probe("rename");
+        rc = swkbdShow(&kbd, out, (size_t)cap);
+    }
     swkbdClose(&kbd);
     if (R_FAILED(rc)) {
         std::printf("swkbd_prompt_rename: swkbdShow rc=0x%x\n", rc);
@@ -1372,6 +1450,7 @@ extern "C" int swkbd_prompt_rename(const char* header, const char* guide, const 
 // tell a name from an address.
 extern "C" int swkbd_prompt_url(const char* header, const char* guide, const char* initial, char* out, int cap) {
     if (cap < 2) return -1;
+    if (ruffle_kbd_fallback_wanted()) return ruffle_kbd_fallback(0, KBD_URL, header, guide, initial, 0, 0, out, cap);
     SwkbdConfig kbd;
     Result rc = swkbdCreate(&kbd, 0);
     if (R_FAILED(rc)) {
@@ -1389,7 +1468,10 @@ extern "C" int swkbd_prompt_url(const char* header, const char* guide, const cha
     if (header && *header) swkbdConfigSetHeaderText(&kbd, header);
     if (initial && *initial) swkbdConfigSetInitialText(&kbd, initial);
     swkbdConfigSetStringLenMax(&kbd, swkbd_char_limit(cap));
-    rc = swkbdShow(&kbd, out, (size_t)cap);
+    {
+        PoolProbe probe("address");
+        rc = swkbdShow(&kbd, out, (size_t)cap);
+    }
     swkbdClose(&kbd);
     if (R_FAILED(rc)) {
         std::printf("swkbd_prompt_url: swkbdShow rc=0x%x\n", rc);
@@ -1403,6 +1485,7 @@ extern "C" int swkbd_prompt_url(const char* header, const char* guide, const cha
 // clears the filter — caller decides what that means.
 extern "C" int swkbd_prompt_search(const char* header, const char* guide, const char* initial, char* out, int cap) {
     if (cap < 2) return -1;
+    if (ruffle_kbd_fallback_wanted()) return ruffle_kbd_fallback(0, KBD_TEXT, header, guide, initial, 0, 0, out, cap);
     SwkbdConfig kbd;
     Result rc = swkbdCreate(&kbd, 0);
     if (R_FAILED(rc)) {
@@ -1421,7 +1504,10 @@ extern "C" int swkbd_prompt_search(const char* header, const char* guide, const 
         swkbdConfigSetInitialText(&kbd, initial);
     }
     swkbdConfigSetStringLenMax(&kbd, swkbd_char_limit(cap));
-    rc = swkbdShow(&kbd, out, (size_t)cap);
+    {
+        PoolProbe probe("text");
+        rc = swkbdShow(&kbd, out, (size_t)cap);
+    }
     swkbdClose(&kbd);
     if (R_FAILED(rc)) {
         std::printf("swkbd_prompt_search: swkbdShow rc=0x%x\n", rc);
@@ -1441,6 +1527,9 @@ extern "C" int swkbd_prompt_search(const char* header, const char* guide, const 
 // (field unchanged).
 extern "C" int swkbd_prompt_game_field(const char* header, const char* initial, int flags, int maxlen, char* out, int cap) {
     if (cap < 2) return -1;
+    if (ruffle_kbd_fallback_wanted()) {
+        return ruffle_kbd_fallback(1, KBD_FIELD, header, nullptr, initial, flags, maxlen, out, cap);
+    }
     SwkbdConfig kbd;
     Result rc = swkbdCreate(&kbd, 0);
     if (R_FAILED(rc)) {
@@ -1473,7 +1562,10 @@ extern "C" int swkbd_prompt_game_field(const char* header, const char* initial, 
     u32 lim = swkbd_char_limit(cap);
     if (maxlen > 0 && (u32)maxlen < lim) lim = (u32)maxlen;
     swkbdConfigSetStringLenMax(&kbd, lim);
-    rc = swkbdShow(&kbd, out, (size_t)cap);
+    {
+        PoolProbe probe("game field");
+        rc = swkbdShow(&kbd, out, (size_t)cap);
+    }
     swkbdClose(&kbd);
     if (R_FAILED(rc)) {
         // Most commonly the user cancelled — leave the field as it was.

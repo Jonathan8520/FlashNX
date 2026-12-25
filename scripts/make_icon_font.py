@@ -141,6 +141,10 @@ ICONS = [
     ("BatteryLow", "battery-low", 0xE056, "battery, low"),
     ("BatteryWarning", "battery-warning", 0xE3AC, "battery, nearly empty"),
     ("BatteryCharging", "battery-charging", 0xE054, "battery, charging"),
+    ("Backspace", "delete", 0xE0AE, "FlashNX's keyboard: erase"),
+    ("Shift", "arrow-big-up", 0xE1E4, "FlashNX's keyboard: one capital"),
+    ("CapsLock", "arrow-big-up-dash", 0xE420, "FlashNX's keyboard: capitals kept"),
+    ("Enter", "corner-down-left", 0xE0A1, "FlashNX's keyboard: new line"),
 ]
 
 # Unicode's Private Use Area in the Basic Multilingual Plane. Every pinned code

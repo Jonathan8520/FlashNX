@@ -181,6 +181,45 @@ extern "C" uint32_t flashnx_frozen_pad_down(void) {
     return out;
 }
 
+// FlashNX's own keyboard (rust/src/kbd_fallback.rs), shown where the console's
+// would crash it: every button it uses, pressed since the last call (`down`)
+// and held (`held`), and the first finger on the screen. Bits: 0 A, 1 B, 2 X,
+// 3 Y, 4 L, 5 R, 6 ZL, 7 ZR, 8 +, 9 -, 10 up, 11 down, 12 left, 13 right
+// (d-pad or either stick). Call flashnx_frozen_pad_reset first, so a button
+// still held is not a press.
+extern "C" void flashnx_kbd_pad(uint32_t* down, uint32_t* held, int* touch_x, int* touch_y, int* touching) {
+    flashnx_pad_update(&s_frozen_pad, PAD_FLAG_PLAYER1 | PAD_FLAG_MENU);
+    const u64 d = padGetButtonsDown(&s_frozen_pad);
+    const u64 h = padGetButtons(&s_frozen_pad);
+    auto bits = [](u64 b) -> uint32_t {
+        uint32_t o = 0;
+        if (b & HidNpadButton_A) o |= 1u << 0;
+        if (b & HidNpadButton_B) o |= 1u << 1;
+        if (b & HidNpadButton_X) o |= 1u << 2;
+        if (b & HidNpadButton_Y) o |= 1u << 3;
+        if (b & HidNpadButton_L) o |= 1u << 4;
+        if (b & HidNpadButton_R) o |= 1u << 5;
+        if (b & HidNpadButton_ZL) o |= 1u << 6;
+        if (b & HidNpadButton_ZR) o |= 1u << 7;
+        if (b & HidNpadButton_Plus) o |= 1u << 8;
+        if (b & HidNpadButton_Minus) o |= 1u << 9;
+        if (b & (HidNpadButton_Up | HidNpadButton_StickLUp | HidNpadButton_StickRUp)) o |= 1u << 10;
+        if (b & (HidNpadButton_Down | HidNpadButton_StickLDown | HidNpadButton_StickRDown)) o |= 1u << 11;
+        if (b & (HidNpadButton_Left | HidNpadButton_StickLLeft | HidNpadButton_StickRLeft)) o |= 1u << 12;
+        if (b & (HidNpadButton_Right | HidNpadButton_StickLRight | HidNpadButton_StickRRight)) o |= 1u << 13;
+        return o;
+    };
+    *down = bits(d);
+    *held = bits(h);
+    HidTouchScreenState ts = {0};
+    *touching = 0;
+    if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
+        *touching = 1;
+        *touch_x = (int)ts.touches[0].x;
+        *touch_y = (int)ts.touches[0].y;
+    }
+}
+
 // HOME > Close (#134). Without an exit lock the OS ends an application on the
 // spot: no `ruffle_shutdown`, so the Player is never dropped and Ruffle never
 // writes the SharedObjects a game filled without calling flush() (Flash Player
